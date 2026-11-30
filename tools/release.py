@@ -259,7 +259,7 @@ def publish_index(nodehub: str, metas: dict[str, dict]) -> None:
     script = f"""set -u
 cd /home/bszheng/ark-node-publish-2521 || exit 4
 git remote set-url origin {shlex.quote(remote_bundle)}
-GIT_TERMINAL_PROMPT=0 git fetch --quiet origin main || exit 2
+GIT_TERMINAL_PROMPT=0 git fetch --quiet origin HEAD || exit 2
 git reset --hard --quiet FETCH_HEAD
 echo "HEAD=$(git rev-parse --short HEAD)"
 env ACCESS_KEY_ID={shlex.quote(ak)} ACCESS_KEY_SECRET={shlex.quote(sk)} \\
