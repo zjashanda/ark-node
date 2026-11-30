@@ -41,10 +41,12 @@ REPOS = {
     "ark-kb": ("D:/workstation/quattro/nodehub/reports/repo-bundles/_repos/ark-kb",
                "zjashanda/ark-kb", "origin/main", True),
     "ark-node": (str(ROOT).replace("\\", "/"), "zjashanda/ark-node", "HEAD", False),
-    "burner": None,
+    "burner": ("D:/workstation/quattro/data/remote-repos/zjashanda-20261125/burner",
+               "zjashanda/burner", "HEAD", False),
 }
 
-PIN_IDS = {"lstest": "git.lstest", "ark-kb": "git.ark-kb", "ark-node": "git.ark-node"}
+PIN_IDS = {"lstest": "git.lstest", "ark-kb": "git.ark-kb", "ark-node": "git.ark-node",
+           "burner": "git.burner"}
 
 
 def git(repo: Path, *args: str) -> str:
