@@ -223,7 +223,7 @@ def commit_push(note: str, version: str) -> str:
         res = subprocess.run(
             ["git", "-C", str(ROOT), "-c", "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=20",
              "push", f"{alias}:zjashanda/ark-node.git", "main:main"],
-            capture_output=True, text=True)
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
         if res.returncode == 0:
             print(f"  pushed {commit} via {alias}")
             return commit
@@ -247,7 +247,7 @@ def publish_index(nodehub: str, metas: dict[str, dict]) -> None:
     remote_bundle = f"/home/bszheng/{meta['bundle']}"
 
     res = subprocess.run([sys.executable, str(sftp), "bszt14", str(bundle), remote_bundle],
-                         capture_output=True, text=True)
+                         capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
         raise RuntimeError(f"上传 bundle 失败：{(res.stderr or res.stdout)[:200]}")
 
@@ -270,13 +270,13 @@ echo "RC=$?"
     local_script.write_text(script, encoding="utf-8", newline="\n")
     remote_script = "/tmp/_release_publish.sh"
     up = subprocess.run([sys.executable, str(sftp), "bszt14", str(local_script), remote_script],
-                        capture_output=True, text=True)
+                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     if up.returncode != 0:
         raise RuntimeError(f"上传发布脚本失败：{(up.stderr or up.stdout)[:200]}")
     local_script.unlink(missing_ok=True)
 
     run = subprocess.run([sys.executable, str(runner), "bszt14", f"bash {remote_script}"],
-                         capture_output=True, text=True, timeout=900)
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
     out = (run.stdout or "") + (run.stderr or "")
     for line in out.splitlines():
         if line.startswith(("HEAD=", "RC=")) or "上传" in line or "版本" in line:
@@ -299,12 +299,12 @@ REPL = [
     ("index " + PREV, "index " + NEW),
 ]
 listing = json.loads(subprocess.run([M, "--workspace-id", WS, "agent", "list", "--output", "json"],
-                                    capture_output=True, text=True).stdout)
+                                    capture_output=True, text=True, encoding="utf-8", errors="replace").stdout)
 agents = listing if isinstance(listing, list) else listing.get("agents", listing.get("items", []))
 changed = 0
 for item in agents:
     detail = json.loads(subprocess.run([M, "--workspace-id", WS, "agent", "get", item["id"], "--output", "json"],
-                                       capture_output=True, text=True).stdout)
+                                       capture_output=True, text=True, encoding="utf-8", errors="replace").stdout)
     agent = detail.get("agent", detail)
     ins = agent.get("instructions") or ""
     new = ins
@@ -323,12 +323,12 @@ print("AGENTS_CHANGED=" + str(changed))
     remote = "/tmp/_release_agents.py"
     sftp = Path(nodehub) / "scripts" / "debug" / "sftp-put.py"
     up = subprocess.run([sys.executable, str(sftp), "bszt14", str(local), remote],
-                        capture_output=True, text=True)
+                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     local.unlink(missing_ok=True)
     if up.returncode != 0:
         raise RuntimeError(f"上传刷新脚本失败：{(up.stderr or up.stdout)[:200]}")
     run = subprocess.run([sys.executable, str(runner), "bszt14", f"python3 {remote}"],
-                         capture_output=True, text=True, timeout=900)
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
     out = (run.stdout or "") + (run.stderr or "")
     for line in out.splitlines():
         if "updated" in line or line.startswith("AGENTS_CHANGED="):
