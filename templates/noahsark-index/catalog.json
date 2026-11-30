@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.8.3",
+  "version": "2.8.4",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
@@ -1201,7 +1201,7 @@
           "kind": "git",
           "title": "ark-node 节点入口",
           "status": "available",
-          "version": "main@c41182cd087d",
+          "version": "main@32c90f0a0748",
           "roles": [
             "external-reader",
             "coordinator",
@@ -1212,7 +1212,7 @@
           "requires": [],
           "git": "zjashanda/ark-node",
           "file": "README.md",
-          "commit": "c41182cd087df3396024c053f76b90967b312ca3",
+          "commit": "32c90f0a0748b778c040789122a918075f0e8560",
           "summary": "identity/probe/init/env/fetch 一套 CLI，Windows 与 Linux 共用；节点身份与目录契约的入口。"
         },
         {
@@ -1499,7 +1499,7 @@
           "kind": "git",
           "title": "节点命令行入口",
           "status": "available",
-          "version": "main@c41182cd087d",
+          "version": "main@32c90f0a0748",
           "roles": [
             "node-executor",
             "hardware-bench",
@@ -1510,7 +1510,7 @@
           ],
           "git": "zjashanda/ark-node",
           "file": "bin/ark-node",
-          "commit": "c41182cd087df3396024c053f76b90967b312ca3",
+          "commit": "32c90f0a0748b778c040789122a918075f0e8560",
           "summary": "节点侧统一入口命令：环境同步、目录初始化、身份与探测、取件；Windows 用 bin/ark-node.ps1。"
         }
       ]
@@ -1526,13 +1526,13 @@
           "kind": "git",
           "title": "burner · 烧录工具集",
           "status": "available",
-          "version": "main@85c15f7eb49f",
+          "version": "main@509bfcc955a0",
           "roles": [
             "hardware-bench"
           ],
           "requires": [],
           "git": "zjashanda/burner",
-          "commit": "85c15f7eb49fbbc7493989e5c25d3e8a689ae40a",
+          "commit": "509bfcc955a0c41462e3e913387c466d99147e90",
           "summary": "核心烧录流水线，已吸收 tcl-device-autoburn 与 burn_bundle 两个入口。"
         },
         {
@@ -1540,13 +1540,13 @@
           "kind": "git",
           "title": "lstest · 测试与语音验证",
           "status": "available",
-          "version": "main@4c0ddea8ed2a5",
+          "version": "main@bd56d636a3da",
           "roles": [
             "hardware-bench"
           ],
           "requires": [],
           "git": "zjashanda/lstest",
-          "commit": "4c0ddea8ed2a508e7c2c48a030e13f330768a360",
+          "commit": "bd56d636a3da54feb7ed3f170bfbac67a3099c4c",
           "summary": "唯一测试与语音验证实现；tool.log 为流水账，播报记音频名，开头登记数据/工具目录，机型能力用 profile.capabilities 声明。"
         },
         {
@@ -1696,7 +1696,7 @@
           "kind": "git",
           "title": "ark-node · 节点运行时",
           "status": "available",
-          "version": "main@c41182cd087d",
+          "version": "main@32c90f0a0748",
           "roles": [
             "coordinator",
             "node-executor",
@@ -1704,7 +1704,7 @@
           ],
           "requires": [],
           "git": "zjashanda/ark-node",
-          "commit": "c41182cd087df3396024c053f76b90967b312ca3",
+          "commit": "32c90f0a0748b778c040789122a918075f0e8560",
           "summary": "节点侧能力：环境同步、目录初始化、身份与探测、取件；本总览的源文件也在本仓库。"
         },
         {
