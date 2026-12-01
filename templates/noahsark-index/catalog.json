@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.8.5",
+  "version": "2.8.6",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
@@ -1201,7 +1201,7 @@
           "kind": "git",
           "title": "ark-node 节点入口",
           "status": "available",
-          "version": "main@c99a168aae13",
+          "version": "main@85c9b6906ee7",
           "roles": [
             "external-reader",
             "coordinator",
@@ -1212,7 +1212,7 @@
           "requires": [],
           "git": "zjashanda/ark-node",
           "file": "README.md",
-          "commit": "c99a168aae133d8d07e233db37d219a735aa839f",
+          "commit": "85c9b6906ee7a6d1c02eac6ba46f4b935f90a893",
           "summary": "identity/probe/init/env/fetch 一套 CLI，Windows 与 Linux 共用；节点身份与目录契约的入口。"
         },
         {
@@ -1499,7 +1499,7 @@
           "kind": "git",
           "title": "节点命令行入口",
           "status": "available",
-          "version": "main@c99a168aae13",
+          "version": "main@85c9b6906ee7",
           "roles": [
             "node-executor",
             "hardware-bench",
@@ -1510,7 +1510,7 @@
           ],
           "git": "zjashanda/ark-node",
           "file": "bin/ark-node",
-          "commit": "c99a168aae133d8d07e233db37d219a735aa839f",
+          "commit": "85c9b6906ee7a6d1c02eac6ba46f4b935f90a893",
           "summary": "节点侧统一入口命令：环境同步、目录初始化、身份与探测、取件；Windows 用 bin/ark-node.ps1。"
         }
       ]
@@ -1540,13 +1540,13 @@
           "kind": "git",
           "title": "lstest · 测试与语音验证",
           "status": "available",
-          "version": "main@0d848c6ad1a8",
+          "version": "main@dab3c6785f07",
           "roles": [
             "hardware-bench"
           ],
           "requires": [],
           "git": "zjashanda/lstest",
-          "commit": "0d848c6ad1a867c6a80650a5f9201823cb6e78db",
+          "commit": "dab3c6785f07a298725e73186f581ff630aa81ad",
           "summary": "唯一测试与语音验证实现；tool.log 为流水账，播报记音频名，开头登记数据/工具目录，机型能力用 profile.capabilities 声明。"
         },
         {
@@ -1696,7 +1696,7 @@
           "kind": "git",
           "title": "ark-node · 节点运行时",
           "status": "available",
-          "version": "main@c99a168aae13",
+          "version": "main@85c9b6906ee7",
           "roles": [
             "coordinator",
             "node-executor",
@@ -1704,7 +1704,7 @@
           ],
           "requires": [],
           "git": "zjashanda/ark-node",
-          "commit": "c99a168aae133d8d07e233db37d219a735aa839f",
+          "commit": "85c9b6906ee7a6d1c02eac6ba46f4b935f90a893",
           "summary": "节点侧能力：环境同步、目录初始化、身份与探测、取件；本总览的源文件也在本仓库。"
         },
         {
