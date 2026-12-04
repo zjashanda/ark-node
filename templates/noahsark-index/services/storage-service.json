@@ -3,17 +3,17 @@
   "id": "svc.storage-service",
   "title": "Ark Storage Service（8090）",
   "version": "1.3.0",
-  "endpoint": "http://linux003:8090",
+  "endpoint": "http://10.11.63.24:8090",
   "host": {
     "name": "linux003",
     "port": 8090,
     "scheme": "http",
-    "entry_kind": "node-name",
+    "entry_kind": "fixed-ip",
     "bind": "0.0.0.0",
     "scope": "internal",
     "data_root": "/srv/storage/ark/artifacts/ark-storage/",
     "manage": "user systemd ark-storage.service，enabled + Linger=yes，Restart=on-failure",
-    "address_note": "对外只写可解析节点名 linux003；内网地址只存在于节点侧部署回执，不要写进索引、Issue 或日志。"
+    "address_note": "对外固定入口只登记在 descriptor 的 fixed_entry；生成物剥离为 endpoint_ref。linux003 本机可走 loopback，其他节点走固定入口。"
   },
   "runtime": {
     "artifact": "ark_storage.py",
@@ -70,16 +70,16 @@
     "schema": "ark.service-discovery.v1",
     "canonical": {
       "node_name": "linux003",
-      "endpoint": "http://linux003:8090",
-      "entry_kind": "node-name",
+      "endpoint": "http://10.11.63.24:8090",
+      "entry_kind": "fixed-ip",
       "port": 8090,
       "scheme": "http",
-      "scope": "global",
-      "public_display": "http://linux003:8090",
+      "scope": "internal",
+      "public_display": "8090 固定入口（节点侧登记）",
       "fixed_entry": "http://10.11.63.24:8090",
-      "fixed_entry_since": "2026-11-18",
-      "fixed_entry_approval": "Stage 4 / NOAH-191（郑保山确认固定入口）",
-      "fixed_entry_usage": "仅在节点无法解析 linux003 时兜底；不进 index/OSS，不写入其他节点 profile。"
+      "fixed_entry_since": "2026-12-04",
+      "fixed_entry_approval": "2026-12-04 郑保山：局域网统一用 IP，避免节点名解析失败",
+      "fixed_entry_usage": "8090 的 canonical 即已批准固定入口；地址只登记在 descriptor，生成物剥离为 endpoint_ref；不再使用节点名入口。"
     },
     "resolution": {
       "schema": "ark.service-discovery.resolution.v1",
@@ -88,82 +88,49 @@
         "canonical"
       ],
       "rule": "解析顺序固定为 node_profile → canonical：先取本节点 profile 的 verified_endpoint（本机实测、有回执），没有 profile 才用 canonical.endpoint。profile 是节点局部事实，只在本节点生效，不得回写 canonical，也不得复制到其他节点。",
-      "fixed_entry_rule": "固定入口只在节点侧 profile 里出现一次；出现解析差异按 SERVICE_DISCOVERY_DRIFT 处理，不静默改 canonical。"
+      "fixed_entry_rule": "8090 固定入口即 canonical；出现解析差异按 SERVICE_DISCOVERY_DRIFT 处理，不静默改 canonical。",
+      "entry_kind_rule": "8090 canonical 直接使用固定入口；节点名入口不再提供。"
     },
     "node_profiles": [
       {
         "node": "linux003",
         "os": "linux",
-        "verified_endpoint": "http://10.11.63.24:8090",
-        "verified_at": "2026-11-18",
-        "receipt": "NOAH-197",
+        "verified_endpoint": "http://127.0.0.1:8090",
+        "verified_at": "2026-12-04",
+        "receipt": "NOAH-84",
         "scope": "node-local",
-        "note": "服务宿主机本机入口。"
-      },
-      {
-        "node": "bszT14",
-        "os": "linux",
-        "verified_endpoint": "http://10.11.63.24:8090",
-        "verified_at": "2026-11-18",
-        "receipt": "NOAH-184",
-        "scope": "node-local",
-        "note": "节点名 linux003 不可解析，使用固定入口。"
-      },
-      {
-        "node": "lsaswx",
-        "os": "linux",
-        "verified_endpoint": "http://10.11.63.24:8090",
-        "verified_at": "2026-11-18",
-        "receipt": "NOAH-181",
-        "scope": "node-local",
-        "note": "固定入口可用。"
+        "note": "服务宿主机 loopback 入口。"
       },
       {
         "node": "win003",
         "os": "windows",
         "verified_endpoint": "http://10.11.63.24:8090",
-        "verified_at": "2026-11-18",
-        "receipt": "NOAH-182",
+        "verified_at": "2026-11-20",
+        "receipt": "NOAH-84",
         "scope": "node-local",
-        "note": "固定入口可用。"
+        "note": "固定入口可用（历史验证）。"
       },
       {
-        "node": "pvm1003",
-        "os": "windows",
-        "verified_endpoint": "http://10.210.8.205:8090",
-        "verified_at": "2026-11-18",
-        "receipt": "NOAH-208",
-        "scope": "node-local",
-        "note": "VM/跨网段边界：本机固定入口不可达，实测只能走网关侧的节点 profile 地址；本条禁止当作全局替代地址。"
-      },
-      {
-        "node": "bsp",
+        "node": "bszT14",
         "os": "linux",
         "verified_endpoint": "http://10.11.63.24:8090",
-        "verified_at": "2026-11-18",
-        "receipt": "NOAH-183",
+        "verified_at": "2026-12-04",
+        "receipt": "NOAH-472",
         "scope": "node-local",
-        "note": "固定入口可用。"
+        "note": "固定入口可用（本次候选证据回读复验）。"
       }
     ],
     "vm_boundary": {
-      "rule": "虚拟机或跨网段节点按本机实测入口记录 profile；只有该节点使用该入口，canonical 与其他 profile 不变。",
+      "rule": "VM 边界节点（如 pvm1003）只能使用自己的 8090 profile，不与其他节点互换；没有 profile 时回落 fixed_entry。",
       "nodes": [
-        "pvm1003"
-      ],
-      "note": "pvm1003 的 8090 走自己的节点 profile 实测入口，8091 仍走知识服务固定入口；两者互不推导。"
+        "linux003"
+      ]
     },
     "redaction": {
-      "rule": "discovery 中只有 canonical.endpoint、canonical.node_name、canonical.port、canonical.scheme 可进入 index.json / index.md / OSS；fixed_entry 与 node_profiles[].verified_endpoint 是内网事实，只留在本 descriptor 与节点侧回执，生成器必须剥离，校验器必须拒绝任何私网字面量出现在生成物里。",
+      "rule": "生成物（index.md/index.json/manifest）剥离固定入口与节点 profile 实测地址，只保留 endpoint_ref。",
       "internal_only_fields": [
         "discovery.canonical.fixed_entry",
         "discovery.node_profiles[].verified_endpoint"
-      ],
-      "public_fields": [
-        "discovery.canonical.node_name",
-        "discovery.canonical.endpoint",
-        "discovery.canonical.port",
-        "discovery.canonical.scheme"
       ]
     }
   },
