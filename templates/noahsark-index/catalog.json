@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.8.13",
+  "version": "2.8.14",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
@@ -543,15 +543,19 @@
         "requires": [
           "runtime.identify"
         ],
-        "detail": "节点专属 Agent（六部/锦衣卫）需要先展示 runtime、模型、并发、角色、图标与权限预览并确认；运行中的 Run 保持 pinned，不中途换模型。",
+        "detail": "节点专属 Agent（六部/锦衣卫）需要先展示 runtime、模型、并发、角色、图标与权限预览并确认；运行中的 Run 保持 pinned，不中途换模型。**创建后必须注入服务地址块**：执行 scripts/ops/inject_agent_endpoints.py --agent <名称>，并回读确认指令含 8090/8091/8093 固定入口；地址只写平台指令，不写公共索引。",
         "commands": [
-          "展示 agent 创建/绑定预览 → 确认后执行"
+          "展示 agent 创建/绑定预览 → 确认后执行",
+          "python3 scripts/ops/inject_agent_endpoints.py --agent <名称>",
+          "回读 agent 指令：确认含 ARK_ENDPOINTS 与 8090/8091/8093 地址"
         ],
         "acceptance": [
-          "ACCEPT_AGENT_BOUND"
+          "ACCEPT_AGENT_BOUND",
+          "ACCEPT_ENDPOINT_CONFIG"
         ],
         "block_codes": [
-          "BLOCKED_APPROVAL_REQUIRED"
+          "BLOCKED_APPROVAL_REQUIRED",
+          "BLOCKED_ENDPOINT_UNRESOLVED"
         ]
       },
       {
