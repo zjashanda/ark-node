@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.8.11",
+  "version": "2.8.12",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
@@ -576,22 +576,26 @@
         "requires": [
           "git.identity"
         ],
-        "detail": "服务发现按节点 profile → canonical 解析；token 用 POST /storage/v1/bootstrap/token 自助开通，默认最小权限 read，按需申请 evidence:write/receipts:write；token 原子写入 ~/.config/ark/storage.token（0700/0600），服务端只存 SHA-256。",
+        "detail": "先解析 8090 端点：环境变量 ARK_STORAGE_URL → 节点本地 ~/.ark/endpoints.json 的 storage_url → 主机名 linux003；全部失败即 BLOCKED_ENDPOINT_UNRESOLVED，禁止盲试 127.0.0.1（linux003 本机除外）。拿到地址后再做 bootstrap/health；节点写入免 token，需 X-Ark-Node 与 X-Expected-SHA256。",
         "commands": [
-          "POST /storage/v1/bootstrap/token（一次性 secret）",
-          "GET /storage/v1/tokens/status",
-          "GET /health 确认版本与 ok"
+          "解析端点：ARK_STORAGE_URL / ~/.ark/endpoints.json / linux003",
+          "GET <storage_url>/health 确认 200",
+          "POST <storage_url>/storage/v1/preflight 自检路径与大小",
+          "PUT 对象 + GET 回读比对 SHA-256"
         ],
         "acceptance": [
           "ACCEPT_STORAGE_ROUNDTRIP",
           "ACCEPT_STORAGE_SCOPE",
           "ACCEPT_STORAGE_QUARANTINE",
-          "ACCEPT_TOKEN_BOOTSTRAP"
+          "ACCEPT_TOKEN_BOOTSTRAP",
+          "ACCEPT_ENDPOINT_CONFIG",
+          "ACCEPT_STORAGE"
         ],
         "block_codes": [
           "BLOCKED_STORAGE_UNAVAILABLE",
           "BLOCKED_STORAGE_AUTH",
-          "BLOCKED_STORAGE_SCOPE"
+          "BLOCKED_STORAGE_SCOPE",
+          "BLOCKED_ENDPOINT_UNRESOLVED"
         ]
       },
       {
@@ -602,11 +606,12 @@
         "requires": [
           "storage.enroll"
         ],
-        "detail": "服务发现按节点 profile → canonical 解析（pvm1003 等 VM 边界节点用本机实测入口）；用本节点 read token 查 /healthz、/v1/search 与 /v1/sync/status，记录 source/indexed commit、freshness、degraded；需要沉淀的节点另配 write token 提交 proposal。",
+        "detail": "先解析 8091 端点：ARK_KNOWLEDGE_URL → ~/.ark/endpoints.json 的 knowledge_url → 主机名 bszT14；全部失败即 BLOCKED_ENDPOINT_UNRESOLVED，禁止盲试 127.0.0.1（bszT14 本机除外）。",
         "commands": [
           "GET /healthz（严格模式 ?strict=1）",
           "GET /v1/sync/status",
-          "GET /v1/search?project=<project>"
+          "GET /v1/search?project=<project>",
+          "解析端点：ARK_KNOWLEDGE_URL / ~/.ark/endpoints.json / bszT14"
         ],
         "acceptance": [
           "ACCEPT_KB_QUERY",
@@ -623,7 +628,8 @@
           "BLOCKED_KB_AUTH",
           "BLOCKED_KB_SCOPE",
           "BLOCKED_KB_ANON_READ",
-          "BLOCKED_KB_ANON_PROPOSAL"
+          "BLOCKED_KB_ANON_PROPOSAL",
+          "BLOCKED_ENDPOINT_UNRESOLVED"
         ]
       },
       {
@@ -1259,7 +1265,7 @@
           "kind": "git",
           "title": "知识客户端与回写契约",
           "status": "available",
-          "version": "main@a6ba4a685ac3",
+          "version": "main@0667cb560da3",
           "roles": [
             "coordinator",
             "node-executor",
@@ -1272,7 +1278,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "docs/kb-sync.md",
-          "commit": "a6ba4a685ac34fc25b0ed87622397f825bbd0368",
+          "commit": "0667cb560da3e9063fad05be953d63e019c28584",
           "summary": "查询、proposal 回写、审核后入库与增量索引的契约；工具入口 tools/kb.py。"
         },
         {
@@ -1465,7 +1471,7 @@
           "kind": "git",
           "title": "知识账本",
           "status": "available",
-          "version": "main@a6ba4a685ac3",
+          "version": "main@0667cb560da3",
           "roles": [
             "coordinator",
             "knowledge-curator"
@@ -1473,7 +1479,7 @@
           "requires": [],
           "git": "zjashanda/ark-kb",
           "file": "registry/skills.json",
-          "commit": "a6ba4a685ac34fc25b0ed87622397f825bbd0368",
+          "commit": "0667cb560da3e9063fad05be953d63e019c28584",
           "summary": "全部仓库与技能条目账本（含内部/项目级技能），是检索入口而非发布集。"
         },
         {
@@ -1682,13 +1688,13 @@
           "kind": "git",
           "title": "ark-kb · 知识库",
           "status": "available",
-          "version": "main@a6ba4a685ac3",
+          "version": "main@0667cb560da3",
           "roles": [
             "knowledge-curator"
           ],
           "requires": [],
           "git": "zjashanda/ark-kb",
-          "commit": "a6ba4a685ac34fc25b0ed87622397f825bbd0368",
+          "commit": "0667cb560da3e9063fad05be953d63e019c28584",
           "summary": "知识账本与检索；写入前先过时间口径与必填字段校验。"
         },
         {
@@ -2176,7 +2182,7 @@
           "kind": "git",
           "title": "知识同步契约",
           "status": "available",
-          "version": "main@a6ba4a685ac3",
+          "version": "main@0667cb560da3",
           "roles": [
             "knowledge-curator",
             "coordinator"
@@ -2186,7 +2192,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "docs/kb-sync.md",
-          "commit": "a6ba4a685ac34fc25b0ed87622397f825bbd0368",
+          "commit": "0667cb560da3e9063fad05be953d63e019c28584",
           "summary": "知识查询留痕、交付位与回流顺序。"
         },
         {
@@ -2194,7 +2200,7 @@
           "kind": "git",
           "title": "检查点契约",
           "status": "available",
-          "version": "main@a6ba4a685ac3",
+          "version": "main@0667cb560da3",
           "roles": [
             "knowledge-curator"
           ],
@@ -2203,7 +2209,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "schema/checkpoint.v1.json",
-          "commit": "a6ba4a685ac34fc25b0ed87622397f825bbd0368",
+          "commit": "0667cb560da3e9063fad05be953d63e019c28584",
           "summary": "ark.checkpoint.v1：事件驱动检查点。"
         },
         {
@@ -2211,7 +2217,7 @@
           "kind": "git",
           "title": "交付位契约",
           "status": "available",
-          "version": "main@a6ba4a685ac3",
+          "version": "main@0667cb560da3",
           "roles": [
             "knowledge-curator"
           ],
@@ -2220,7 +2226,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "schema/delivery.v1.json",
-          "commit": "a6ba4a685ac34fc25b0ed87622397f825bbd0368",
+          "commit": "0667cb560da3e9063fad05be953d63e019c28584",
           "summary": "ark.delivery.v1：归档/回流/回查三状态位。"
         },
         {
@@ -2228,7 +2234,7 @@
           "kind": "git",
           "title": "回流门禁",
           "status": "available",
-          "version": "main@a6ba4a685ac3",
+          "version": "main@0667cb560da3",
           "roles": [
             "knowledge-curator"
           ],
@@ -2237,7 +2243,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "docs/reflow-gate.md",
-          "commit": "a6ba4a685ac34fc25b0ed87622397f825bbd0368",
+          "commit": "0667cb560da3e9063fad05be953d63e019c28584",
           "summary": "只允许 formal 回执回流，按 run_id 幂等。"
         }
       ]
