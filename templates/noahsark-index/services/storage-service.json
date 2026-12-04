@@ -2,7 +2,7 @@
   "schema": "ark.storage-service.v1",
   "id": "svc.storage-service",
   "title": "Ark Storage Service（8090）",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "endpoint": "http://linux003:8090",
   "host": {
     "name": "linux003",
@@ -17,13 +17,13 @@
   },
   "runtime": {
     "artifact": "ark_storage.py",
-    "artifact_sha256": "387c28db76ae3bc534494f72526cd238262d3ac445ce61cc8137cd77658d5c91",
-    "unit_sha256": "714d5897dbd5f96a8036798c90e082b7d2e09104be8dcb10de2a44b33dab8e0d",
-    "config_sha256": "41a2ea265e06720aaf10ef3928f7a3b478c4a0c8de231bddc6753772d361d40c",
+    "artifact_sha256": "85e7ea9a489db3cd17d817264d529001b271a46eaf8203a474fba147125c6afa",
+    "unit_sha256": "d24a6ccd6c6929571de76f7e1bfa60719ce3eeda87f3e62ad2ecf9186cf99520",
+    "config_sha256": "4b787413f211dda4cebaacaf836eec4f341e72e0c6ce4c93d43f987983ec3323",
     "evidence": "NOAH-84 节点侧执行回执与 74/74 自测（linux003，2026-11-16 09:37:45）",
-    "source_repo": null,
-    "source_commit": null,
-    "source_note": "服务代码是节点侧部署产物，当前没有 Git 远端；以回执里的产物 SHA-256 定位版本。"
+    "source_repo": "zjashanda/noahsark-storage-service",
+    "source_commit": "85b71103bcafe9cd2d1e413deb90947fd423e797",
+    "source_note": "2026-12-04 起代码已入库（私有仓库），linux003 部署目录即工作副本"
   },
   "legacy": {
     "port": 8080,
@@ -41,7 +41,7 @@
       "evidence:write",
       "backup:write"
     ],
-    "token_store": "对象面（evidence/receipts/results/artifacts）用节点名免 token：来源网段 + X-Ark-Node 已注册 + 写入时节点名与路径一致 + X-Expected-SHA256；读取允许跨节点。管理面（backups、TTS 发布、token 管理）仍用 bearer token，节点侧只存 SHA-256（0600），明文只在签发时交付。",
+    "token_store": "对象面（evidence/receipts/results/artifacts）用节点名免 token：来源网段内 + X-Ark-Node 与路径第 3 段一致 + X-Expected-SHA256；未登记节点放行并记审计 node_auto_accept，登记后可 enabled:false 封禁。管理面（backups、TTS 发布、token 管理）仍走 bearer token，节点侧只存 SHA-256（600）。",
     "unauthenticated": "缺 token 或 token 不符返回 401；token 有效但 scope 不足返回 403。",
     "scope_rule": "read 可下载/列目录；write 可写 artifacts 与 results；receipts 与 evidence 需要 evidence:write；backups 需要 backup:write。",
     "node_name": {
@@ -305,10 +305,18 @@
     {
       "name": "上传对象",
       "method": "PUT",
-      "path": "/storage/v1/objects/{category}/{scope}/{key}",
+      "path": "/storage/v1/objects/{category}/{scope}/{node}/{key}",
       "scope": "write",
       "verified": "node-receipt",
-      "note": "成功 201，服务端复算 SHA-256 并在响应里回传 bytes/sha256；同 key 同 SHA 幂等 200，同 key 不同 SHA 409 且不覆盖。 节点面免 token：带 X-Ark-Node 即可，写入另需 X-Expected-SHA256。"
+      "note": "成功 201，服务端复算 SHA-256 并回传 bytes/sha256；同 key 同 SHA 幂等 200，同 key 不同 SHA 409 且不覆盖。节点面免 token：带 X-Ark-Node 与 X-Expected-SHA256。"
+    },
+    {
+      "name": "接入预检",
+      "method": "POST",
+      "path": "/storage/v1/preflight",
+      "scope": null,
+      "verified": "live-2026-12-04",
+      "note": "只校验不落盘：返回 category/scope/node/key/header/source_ip/bytes/sha256 的逐项 checks，并给 path_template 与 upload_url；节点写入前自检用。"
     },
     {
       "name": "分片上传（staging）",
@@ -480,12 +488,12 @@
     "on_quarantine": "BLOCKED_STORAGE_QUARANTINE：保留 quarantine 路径与两端 SHA，按证据损坏处理并上报，不重新上传覆盖。",
     "high_risk_definition": "烧录、真机操作、对外发布、删除、权限变更等不可逆或有对外影响的操作。"
   },
-  "max_upload_bytes": 524288000,
+  "max_upload_bytes": 2147483648,
   "upload_policy": {
     "schema": "ark.upload-policy.v1",
-    "max_upload_bytes": 524288000,
-    "max_mib": 500,
-    "rule": "原始文件超过 500 MiB 不上传：先摘取异常前后片段，仍超限再压缩，压缩包同样不得超过 500 MiB；无法压缩的只保留本地并在回执标 DEFERRED_LARGE_FILE / LOCAL_ONLY。服务端超出直接 413。",
+    "max_upload_bytes": 2147483648,
+    "max_mib": 2048,
+    "rule": "单文件 ≤ 2 GiB 直接全量上传；超过先在节点本地精简再上传，并写 receipts 回执（trimmed=true、original_bytes、original_sha256）；无法精简到 2 GiB 内只保留本地并标 DEFERRED_LARGE_FILE / LOCAL_ONLY。服务端超出返回 413 too_large。",
     "always_upload": [
       "run.receipt.json",
       "summary_final.json",

@@ -1975,7 +1975,8 @@ def write_json(path, payload):
 
 def write_text(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(str(path), "w", encoding="utf-8") as handle:
+    # 固定 LF：manifest 的字节数与 SHA 按 LF 计算，Windows 默认 CRLF 会导致校验不一致
+    with open(str(path), "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
 
 
