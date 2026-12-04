@@ -316,6 +316,15 @@
       "stop": true,
       "action": "核对来源网段、provenance/evidence/幂等键与开关状态；不得改用 write token 静默绕过。",
       "retry": "门禁修正后重试一次，仍失败转人工。"
+    },
+    {
+      "code": "BLOCKED_ENDPOINT_UNRESOLVED",
+      "area": "storage",
+      "meaning": "服务端点无法解析",
+      "action": "配置环境变量或端点文件后重试；不要用 127.0.0.1 盲试（服务所在节点除外）",
+      "when": "节点既没有 ARK_STORAGE_URL/ARK_KNOWLEDGE_URL，也没有 ~/.ark/endpoints.json，且 linux003/bszT14 主机名无法解析",
+      "stop": true,
+      "retry": "端点解析成功且 /health=200、/healthz status=ok 后重试"
     }
   ],
   "roles": [
@@ -588,8 +597,7 @@
           "ACCEPT_STORAGE_SCOPE",
           "ACCEPT_STORAGE_QUARANTINE",
           "ACCEPT_TOKEN_BOOTSTRAP",
-          "ACCEPT_ENDPOINT_CONFIG",
-          "ACCEPT_STORAGE"
+          "ACCEPT_ENDPOINT_CONFIG"
         ],
         "block_codes": [
           "BLOCKED_STORAGE_UNAVAILABLE",
@@ -790,6 +798,11 @@
     ],
     "acceptance": [
       {
+        "id": "ACCEPT_ENDPOINT_CONFIG",
+        "title": "服务端点已解析",
+        "rule": "ARK_STORAGE_URL/ARK_KNOWLEDGE_URL 或 ~/.ark/endpoints.json 至少一条命中；GET <storage>/health=200、GET <knowledge>/healthz status=ok；未命中时不得盲试 127.0.0.1"
+      },
+      {
         "id": "ACCEPT_WORKDIR",
         "title": "任务目录与 plan.md",
         "rule": "目录符合唯一规则，plan.md 已写目标、知识查询、计划与状态。"
@@ -916,6 +929,12 @@
       }
     ],
     "block_codes": [
+      {
+        "code": "BLOCKED_ENDPOINT_UNRESOLVED",
+        "area": "storage",
+        "meaning": "8090/8091 端点无法解析（环境变量、~/.ark/endpoints.json、主机名均失败）",
+        "action": "先配 ARK_STORAGE_URL/ARK_KNOWLEDGE_URL 或 ~/.ark/endpoints.json；不要用 127.0.0.1 盲试"
+      },
       {
         "code": "BLOCKED_WORKDIR_POLICY",
         "area": "workspace",
