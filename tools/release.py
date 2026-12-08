@@ -290,7 +290,8 @@ def commit_push(note: str, version: str) -> str:
     raise RuntimeError(f"推送失败：{last_error}")
 
 
-def publish_index(nodehub: str, metas: dict[str, dict], allow_republish: bool = False) -> None:
+def publish_index(nodehub: str, metas: dict[str, dict], allow_republish: bool = False,
+                  bundle_path: Path | None = None) -> None:
     import shlex
 
     nodehub_path = Path(nodehub)
@@ -302,8 +303,8 @@ def publish_index(nodehub: str, metas: dict[str, dict], allow_republish: bool = 
     meta = metas.get("ark-node")
     if not meta:
         raise RuntimeError("缺少 ark-node 包元数据")
-    bundle = STAGING / meta["bundle"]
-    remote_bundle = f"/home/bszheng/{meta['bundle']}"
+    bundle = bundle_path or STAGING / meta["bundle"]
+    remote_bundle = f"/home/bszheng/{bundle.name}"
 
     res = subprocess.run([sys.executable, str(sftp), "bszt14", str(bundle), remote_bundle],
                          capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -497,18 +498,22 @@ def main() -> int:
     step("4 更新 catalog")
     bump_catalog(args.version, metas)
 
-    step("5 提交推送 ark-node")
-    commit_push(args.note or args.version, args.version)
+    step("5 commit and push ark-node")
+    metadata_commit = commit_push(args.note or args.version, args.version)
 
-    # 不在 catalog 提交后重打包 ark-node：否则 latest.json 会指向发布元数据
-    # 提交，而索引条目仍 pin 内容提交，形成 latest != index pin。内容包保持
-    # 在 step 2 的提交上，发布元数据提交只用于更新 catalog/index。
+    # The publish host must see the metadata commit containing the new catalog,
+    # while OSS latest.json must stay on the content commit from step 2.
+    # Build a publish-only bundle that is not uploaded to OSS.
+    publish_repo_bundle = None
+    if "ark-node" in repos:
+        publish_repo_bundle = STAGING / f"ark-node-publish-{metadata_commit}.bundle"
+        git(ROOT, "bundle", "create", str(publish_repo_bundle), "HEAD")
 
     step("6 发布 agent-layers")
     publish_layers()
 
     step("7 发布并验证 index")
-    publish_index(args.nodehub, metas, args.allow_republish)
+    publish_index(args.nodehub, metas, args.allow_republish, publish_repo_bundle)
 
     if args.sync_nodes:
         step("8 强制同步节点")
