@@ -252,6 +252,9 @@ def commit_push(note: str, version: str) -> str:
             print(f"  pushed {commit} via https")
             return commit
         last_error = (res.stderr or res.stdout).strip()[:200]
+    if os.environ.get("ARK_ALLOW_PUSH_FAILURE") == "1":
+        print(f"  WARN push pending: {last_error}")
+        return commit
     raise RuntimeError(f"推送失败：{last_error}")
 
 
