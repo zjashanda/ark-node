@@ -126,7 +126,8 @@ def run_check(package_dir):
     if not package_dir.is_dir():
         raise PublishError("包目录不存在：%s" % package_dir, EXIT_NO_SOURCE)
     proc = subprocess.run(
-        [sys.executable, str(CHECK_SCRIPT), "--check", "--out-dir", str(package_dir)],
+        [sys.executable, str(CHECK_SCRIPT), "--check", "--out-dir", str(package_dir),
+         "--layer-version", EXPECTED_VERSION],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
@@ -338,13 +339,16 @@ def emit(report, as_json):
 
 
 def main(argv=None) -> int:
+    global EXPECTED_VERSION, DESTINATION_PREFIX, DEFAULT_PACKAGE
     parser = argparse.ArgumentParser(
         description="发布 NoahsArk 通用 L2/L3 智能体层包（默认 dry-run，--apply 才上传）"
     )
     parser.add_argument("--apply", action="store_true", help="真正上传（默认只打印计划）")
     parser.add_argument("--dry-run", action="store_true", help="仅打印计划（默认行为）")
+    parser.add_argument("--version", default=EXPECTED_VERSION,
+                        help="不可变层版本，例如 v1.0.1")
     parser.add_argument(
-        "--package-dir", default=str(DEFAULT_PACKAGE), help="已构建包目录（含 manifest/l2/l3）"
+        "--package-dir", default=None, help="已构建包目录（含 manifest/l2/l3）"
     )
     parser.add_argument("--bucket", default=DEFAULT_BUCKET, help="OSS bucket（默认公开测试桶）")
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT, help="OSS endpoint")
@@ -355,8 +359,14 @@ def main(argv=None) -> int:
         print("拒绝执行：--apply 与 --dry-run 不能同时给出", file=sys.stderr)
         return EXIT_USAGE
 
+    if not str(args.version).startswith("v"):
+        print("版本必须形如 v1.2.3", file=sys.stderr)
+        return EXIT_USAGE
+    EXPECTED_VERSION = str(args.version)
+    DESTINATION_PREFIX = "noahsark/agent-layers/%s/%s" % (EXPECTED_NODE, EXPECTED_VERSION)
+    DEFAULT_PACKAGE = REPO_ROOT / "build" / "noahsark-agent-layers" / EXPECTED_VERSION
     report = {"dry_run": not args.apply}
-    package_dir = Path(args.package_dir).expanduser().resolve()
+    package_dir = Path(args.package_dir).expanduser().resolve() if args.package_dir else DEFAULT_PACKAGE
     ctx = {"bucket": args.bucket, "endpoint": args.endpoint, "visibility": VISIBILITY}
     try:
         run_check(package_dir)

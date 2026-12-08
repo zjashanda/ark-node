@@ -29,6 +29,7 @@ TIER1_RE = re.compile(r"<!--\s*TIER1:BEGIN\s*-->.*?<!--\s*TIER1:END\s*-->", re.D
 ARK_RE = re.compile(r"<!--\s*ARK_RULES:BEGIN\s*-->.*?<!--\s*ARK_RULES:END\s*-->", re.DOTALL)
 RULESET_RE = re.compile(r"<!--\s*ruleset\s+(\S+)([^>]*)-->")
 ATTR_RE = re.compile(r"([A-Za-z0-9_]+)=([^\s>]+)")
+LEGACY_PRESERVE_MARKERS = ("ARK_LOCAL", "ARK_ENDPOINTS")
 
 
 class SyncError(RuntimeError):
@@ -95,6 +96,22 @@ def parse_ruleset(block: str | None) -> tuple[str | None, dict[str, str]]:
     return match.group(1), dict(ATTR_RE.findall(match.group(2)))
 
 
+def preserved_region(text: str) -> tuple[str | None, str | None]:
+    """Return (kind, exact preserved text).
+
+    New templates mark the per-agent area with TIER1. Existing platform agents
+    predate that marker and instead carry ARK_RULES plus ARK_LOCAL /
+    ARK_ENDPOINTS. In that case everything outside ARK_RULES is the preserved
+    per-agent area, byte for byte.
+    """
+    tier1 = extract_block(text, "TIER1")
+    if tier1:
+        return "TIER1", tier1
+    if extract_block(text, "ARK_RULES"):
+        return "OUTSIDE_ARK_RULES", ARK_RE.sub("", text, count=1)
+    return None, None
+
+
 def render_instructions(
     current: str,
     *,
@@ -105,14 +122,40 @@ def render_instructions(
     l3_sha256: str,
     overlays: dict[str, tuple[str, str]] | None = None,
     allow_repair: bool = False,
+    allow_adopt: bool = False,
+    agent_name: str = "",
 ) -> tuple[str, dict[str, Any]]:
-    tier1 = extract_block(current, "TIER1")
-    if not tier1:
-        raise SyncError(
-            "UNSUPPORTED_AGENT_TEMPLATE",
-            "instructions missing TIER1 marker",
-            stage="template",
-        )
+    preserved_kind, preserved = preserved_region(current)
+    adopted = False
+    generic = False
+    if preserved is None:
+        if current.strip() and not allow_adopt:
+            raise SyncError(
+                "UNSUPPORTED_AGENT_TEMPLATE",
+                "instructions contain neither ARK_RULES nor TIER1; use --adopt-existing to adopt",
+                stage="template",
+            )
+        if not allow_adopt:
+            raise SyncError(
+                "EMPTY_AGENT_TEMPLATE",
+                "instructions are empty; use --adopt-existing to create a generic scaffold",
+                stage="template",
+            )
+        if current.strip():
+            current = wrap_block("TIER1", current) + "\n\n"
+            adopted = True
+            preserved_kind = "ADOPTED_TIER1"
+        else:
+            name = (agent_name or "NoahsArk Agent").strip()
+            current = (
+                wrap_block("TIER1", f"# {name}\n\n<!-- tier1_source=generic -->")
+                + "\n\n"
+            )
+            generic = True
+            preserved_kind = "GENERIC_TIER1"
+        preserved = extract_block(current, "TIER1")
+        if not preserved:
+            raise SyncError("UNSUPPORTED_AGENT_TEMPLATE", "failed to build preserved region", stage="template")
 
     overlay_parts: list[str] = []
     domains: list[str] = []
@@ -141,12 +184,16 @@ def render_instructions(
         )
 
     rendered = replace_block(current, "ARK_RULES", new_ark)
-    tier1_after = extract_block(rendered, "TIER1")
-    if tier1_after != tier1:
-        raise SyncError("TIER1_MUTATED", "TIER1 changed during render", stage="template")
+    after_kind, after_preserved = preserved_region(rendered)
+    if after_preserved != preserved:
+        raise SyncError("PRESERVED_REGION_MUTATED", "preserved region changed during render", stage="template")
     return rendered, {
-        "tier1_sha256": sha256_text(tier1),
+        "tier1_sha256": sha256_text(preserved),
         "tier1_preserved": True,
+        "preserved_kind": preserved_kind,
+        "preserved_sha256": sha256_text(preserved),
+        "adopted_existing": adopted,
+        "generic_scaffold": generic,
         "old_ruleset": old_version,
     }
 
@@ -499,6 +546,8 @@ def sync_platform(args: argparse.Namespace) -> int:
         l3_sha256=layers["l3_sha256"],
         overlays=layers["overlays"],
         allow_repair=args.allow_repair,
+        allow_adopt=bool(getattr(args, "adopt_existing", False)),
+        agent_name=str(agent.get("name") or ""),
     )
     after_sha = sha256_text(rendered)
 
@@ -530,6 +579,10 @@ def sync_platform(args: argparse.Namespace) -> int:
         "instructions_after_sha256": after_sha,
         "tier1_sha256": meta["tier1_sha256"],
         "tier1_preserved": meta["tier1_preserved"],
+        "preserved_kind": meta["preserved_kind"],
+        "preserved_sha256": meta["preserved_sha256"],
+        "adopted_existing": meta["adopted_existing"],
+        "generic_scaffold": meta["generic_scaffold"],
         "repos": gate["repos"],
         "services": _service_status(index),
         "attempts": 1,
@@ -588,6 +641,8 @@ def sync_platform(args: argparse.Namespace) -> int:
                 l3_sha256=layers["l3_sha256"],
                 overlays=layers["overlays"],
                 allow_repair=args.allow_repair,
+                allow_adopt=bool(getattr(args, "adopt_existing", False)),
+                agent_name=str(agent.get("name") or ""),
             )
         multica_update(args.multica_bin, workspace_id, agent_id, target, args.timeout, 1)
         readback = agent_instructions(multica_get(args.multica_bin, workspace_id, agent_id, args.timeout, 1))

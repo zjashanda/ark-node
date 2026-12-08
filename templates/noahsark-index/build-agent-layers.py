@@ -367,6 +367,8 @@ def build_parser():
     )
     parser.add_argument("--source-dir", help="含 l2.md / l3.md 的源目录（构建模式必填）")
     parser.add_argument("--out-dir", required=True, help="生成包所在目录（manifest 与层文件）")
+    parser.add_argument("--layer-version", default=AGENT_VERSION,
+                        help="不可变层版本，例如 v1.0.1")
     parser.add_argument(
         "--check",
         action="store_true",
@@ -382,6 +384,11 @@ def _emit(obj, stream):
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    global AGENT_VERSION
+    if not re.match(r"^v\d+\.\d+\.\d+$", str(args.layer_version)):
+        _emit({"ok": False, "code": EXIT_USAGE, "error": "layer-version must look like v1.2.3"}, sys.stderr)
+        return EXIT_USAGE
+    AGENT_VERSION = str(args.layer_version)
     out_dir = Path(args.out_dir).expanduser().resolve()
     try:
         if args.check:

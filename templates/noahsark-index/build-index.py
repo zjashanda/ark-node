@@ -1878,6 +1878,7 @@ def build_index_md(cat, items, generated_at, content_commit):
     add("- 本地必须维护 agent.md、session.json、sync-receipt.json；当前会话读取旧说明时，更新后需要新开会话。")
     add("- L1_ROLE 来源为本地，首次为空并由执行过程积累；同步永远保留，不上传 OSS，不覆盖。")
     add("- L2_BASE 与 L3_SYSTEM 由 index.json 声明的 OSS manifest 发现、下载、校验并替换；失败保留旧版本，禁止半更新。")
+    add("- 强制同步入口（2.9.1+）：平台智能体运行 `python -m ark_node agent-sync --mode platform --check|--apply --workspace-id <ws> --agent-id <id>`；本地会话用 `--mode local --agent-dir <dir>`。只替换 ARK_RULES 或 L2_BASE/L3_SYSTEM，保留区逐字节不变。")
     add("- 初始化协议：%s；同步协议：%s；状态：%s。" % (
         bootstrap.get("schema", "ark.agent-bootstrap.v1"),
         sync.get("schema", "ark.agent-instruction-sync.v1"),

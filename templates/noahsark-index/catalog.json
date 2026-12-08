@@ -41,9 +41,11 @@
     "schema": "ark.agent-instruction-sync.v1",
     "status": "available",
     "protocol_version": "v3-contract-1.0",
-    "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.0/manifest.json",
+    "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.1/manifest.json",
     "enforce": true,
-    "preserve_markers": ["L1_ROLE", "TIER1"],
+    "preserve_markers": ["L1_ROLE", "TIER1", "ARK_LOCAL", "ARK_ENDPOINTS"],
+    "platform_preserve_markers": ["TIER1", "ARK_LOCAL", "ARK_ENDPOINTS"],
+    "local_preserve_markers": ["L1_ROLE"],
     "replace_markers": ["L2_BASE", "L3_SYSTEM", "ARK_RULES"],
     "failure_policy": "保留旧 L2/L3，写 sync_error，不得半更新",
     "requires_new_session_after_update": true

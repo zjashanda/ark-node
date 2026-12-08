@@ -75,6 +75,27 @@ old l3
 <!-- ARK_RULES:END -->
 """
 
+LEGACY = """# Role: jinyiwei pvm1005
+
+<!-- ARK_RULES:BEGIN -->
+<!-- ruleset 2.9.0 domains=exec l2=old l3=old -->
+<!-- L2_BASE:BEGIN -->
+old l2
+<!-- L2_BASE:END -->
+<!-- L3_SYSTEM:BEGIN -->
+old l3
+<!-- L3_SYSTEM:END -->
+<!-- ARK_RULES:END -->
+
+<!-- ARK_LOCAL:BEGIN -->
+port COM7 private note
+<!-- ARK_LOCAL:END -->
+
+<!-- ARK_ENDPOINTS:BEGIN -->
+8090 endpoint note
+<!-- ARK_ENDPOINTS:END -->
+"""
+
 
 class ContextTest(unittest.TestCase):
     def test_explicit_platform(self) -> None:
@@ -148,6 +169,71 @@ class RenderTest(unittest.TestCase):
                 l3_sha256="b" * 64,
             )
         self.assertEqual(caught.exception.code, "UNSUPPORTED_AGENT_TEMPLATE")
+
+    def test_legacy_platform_preserves_outside_ark_rules(self) -> None:
+        rendered, meta = agent_sync.render_instructions(
+            LEGACY,
+            version="2.9.1",
+            l2="# L2 new\n",
+            l3="# L3 new\n",
+            l2_sha256="a" * 64,
+            l3_sha256="b" * 64,
+        )
+        self.assertIn("# Role: jinyiwei pvm1005", rendered)
+        self.assertIn("port COM7 private note", rendered)
+        self.assertIn("8090 endpoint note", rendered)
+        self.assertIn("<!-- ARK_LOCAL:BEGIN -->", rendered)
+        self.assertIn("<!-- ARK_ENDPOINTS:BEGIN -->", rendered)
+        self.assertIn("ruleset 2.9.1", rendered)
+        self.assertNotIn("old l2", rendered)
+        self.assertEqual(meta["preserved_kind"], "OUTSIDE_ARK_RULES")
+        self.assertEqual(
+            agent_sync.preserved_region(rendered)[1],
+            agent_sync.preserved_region(LEGACY)[1],
+        )
+
+    def test_adopt_existing_wraps_whole_text(self) -> None:
+        rendered, meta = agent_sync.render_instructions(
+            "custom agent instructions",
+            version="2.9.1",
+            l2="l2",
+            l3="l3",
+            l2_sha256="a" * 64,
+            l3_sha256="b" * 64,
+            allow_adopt=True,
+        )
+        self.assertIn("<!-- TIER1:BEGIN -->", rendered)
+        self.assertIn("custom agent instructions", rendered)
+        self.assertTrue(meta["adopted_existing"])
+        self.assertEqual(meta["preserved_kind"], "ADOPTED_TIER1")
+
+    def test_empty_requires_adopt(self) -> None:
+        with self.assertRaises(agent_sync.SyncError) as caught:
+            agent_sync.render_instructions(
+                "",
+                version="2.9.1",
+                l2="l2",
+                l3="l3",
+                l2_sha256="a" * 64,
+                l3_sha256="b" * 64,
+            )
+        self.assertEqual(caught.exception.code, "EMPTY_AGENT_TEMPLATE")
+
+    def test_empty_adopt_creates_generic_scaffold(self) -> None:
+        rendered, meta = agent_sync.render_instructions(
+            "",
+            version="2.9.1",
+            l2="l2",
+            l3="l3",
+            l2_sha256="a" * 64,
+            l3_sha256="b" * 64,
+            allow_adopt=True,
+            agent_name="New Agent",
+        )
+        self.assertIn("New Agent", rendered)
+        self.assertIn("tier1_source=generic", rendered)
+        self.assertTrue(meta["generic_scaffold"])
+        self.assertEqual(meta["preserved_kind"], "GENERIC_TIER1")
 
     def test_same_version_collision(self) -> None:
         with self.assertRaises(agent_sync.SyncError) as caught:

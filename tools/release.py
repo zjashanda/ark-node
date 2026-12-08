@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -108,8 +109,8 @@ def build(repos: list[str]) -> dict[str, dict]:
         path, full, ref, needs_fetch = spec
         repo = Path(path)
         if needs_fetch:
-            git(repo, "-c", "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=25",
-                "fetch", "--quiet", "github-zjashanda:zjashanda/ark-kb.git",
+            git(repo, "-c", "credential.helper=", "fetch", "--quiet",
+                "https://github.com/%s.git" % full,
                 "main:refs/remotes/origin/main")
         commit = git(repo, "rev-parse", ref)
         short = commit[:12]
@@ -302,6 +303,39 @@ echo "RC=$?"
         raise RuntimeError(f"publish-index 未成功：{out[-300:]}")
 
 
+def publish_layers() -> None:
+    catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
+    uri = str((catalog.get("agent_instruction_sync") or {}).get("manifest_uri") or "")
+    match = re.search(r"/agent-layers/generic/(v[0-9]+\.[0-9]+\.[0-9]+)/manifest\.json$", uri)
+    if not match:
+        print("  跳过 agent-layers：manifest_uri 未锁定不可变 generic 版本")
+        return
+    layer_version = match.group(1)
+    package = ROOT / "build" / "noahsark-agent-layers" / layer_version
+    source = ROOT / "templates" / "noahsark-index" / "agent-src" / layer_version
+    build_script = ROOT / "templates" / "noahsark-index" / "build-agent-layers.py"
+    if not package.is_dir():
+        if not source.is_dir():
+            raise RuntimeError(f"agent-layers 源目录不存在：{source}")
+        build = subprocess.run(
+            [sys.executable, str(build_script), "--source-dir", str(source),
+             "--out-dir", str(package), "--layer-version", layer_version],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if build.returncode != 0:
+            raise RuntimeError(f"agent-layers 构建失败：{(build.stdout or build.stderr)[-300:]}")
+    script = ROOT / "templates" / "noahsark-index" / "publish-agent-layers.py"
+    res = subprocess.run(
+        [sys.executable, str(script), "--version", layer_version,
+         "--package-dir", str(package), "--apply"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    out = (res.stdout or "") + (res.stderr or "")
+    if res.returncode != 0:
+        raise RuntimeError(f"agent-layers 发布失败：{out[-300:]}")
+    print(f"  agent-layers {layer_version} 已发布并回读校验")
+
+
 def refresh_agents(version: str, nodehub: str, previous: str) -> None:
     runner = Path(nodehub) / "scripts" / "debug" / "ssh-run.py"
     if not runner.is_file():
@@ -355,6 +389,7 @@ print("AGENTS_CHANGED=" + str(changed))
 
 
 def verify(version: str, metas: dict[str, dict]) -> None:
+    index = json.loads(http_get(f"{PUBLIC}/index.json").decode("utf-8"))
     if index.get("version") != version:
         raise RuntimeError(f"OSS index 版本 {index.get('version')} != {version}")
     print(f"  index.json version={index['version']}")
@@ -429,11 +464,14 @@ def main() -> int:
         metas.update(build(["ark-node"]))
         upload(["ark-node"])
 
-    step("6 发布并验证 index")
+    step("6 发布 agent-layers")
+    publish_layers()
+
+    step("7 发布并验证 index")
     publish_index(args.nodehub, metas)
 
     if args.sync_nodes:
-        step("7 强制同步节点")
+        step("8 强制同步节点")
         nodehub = Path(args.nodehub)
         force = nodehub / "scripts" / "debug" / "force-sync.py"
         if force.is_file():
@@ -444,7 +482,7 @@ def main() -> int:
             print("  未找到 force-sync.py，跳过")
 
     if args.agents:
-        step("8 刷新智能体")
+        step("9 刷新智能体")
         refresh_agents(args.version, args.nodehub, args.previous_version)
 
     print("\n发布完成。节点将在 30 分钟内的自动同步中到位。")

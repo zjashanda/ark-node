@@ -104,6 +104,8 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--timeout", type=float, default=20.0)
     sync.add_argument("--retries", type=int, default=3)
     sync.add_argument("--allow-repair", action="store_true")
+    sync.add_argument("--adopt-existing", action="store_true",
+                      help="adopt non-empty instructions without ARK_RULES/TIER1 by wrapping them in TIER1")
     sync.add_argument("--node", default=None)
     sync.add_argument("--runtime", default=None)
     sync.add_argument("--session-id", default=None)
