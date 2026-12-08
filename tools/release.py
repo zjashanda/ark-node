@@ -500,12 +500,9 @@ def main() -> int:
     step("5 提交推送 ark-node")
     commit_push(args.note or args.version, args.version)
 
-    # catalog 在 step 4/5 才写入并提交，step 2 打出的 ark-node 包仍是旧版本；
-    # 发布前必须按新 HEAD 重打包并重新上传，否则 publish-index 会拒绝（版本不一致）。
-    if "ark-node" in repos:
-        step("5.1 按新 HEAD 重建 ark-node 包（含新 catalog）")
-        metas.update(build(["ark-node"]))
-        upload(["ark-node"])
+    # 不在 catalog 提交后重打包 ark-node：否则 latest.json 会指向发布元数据
+    # 提交，而索引条目仍 pin 内容提交，形成 latest != index pin。内容包保持
+    # 在 step 2 的提交上，发布元数据提交只用于更新 catalog/index。
 
     step("6 发布 agent-layers")
     publish_layers()
