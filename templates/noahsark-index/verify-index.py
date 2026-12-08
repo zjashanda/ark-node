@@ -10,12 +10,20 @@
 2. index.json 必须有 system / onboarding 两个顶层导航域；
 3. 文档与 JSON 双声明必须一致：每个条目、分组、服务、初始化步骤都要在对应区域出现；
 4. 服务地址只允许可解析节点名，禁止 RFC1918 私网地址字面量；
-5. secret_scan 与 time_lint 必须通过（--skip-tools 仅供本地调试）。
+5. secret_scan 与 time_lint 必须通过（--skip-tools 仅供本地调试）；
+6. 智能体层引用闭包（fail-closed）：出现 agent_bootstrap + agent_instruction_sync 时，
+   schema/状态/标记必须合法，enforce 必须为 false，L1 仅本地、L2/L3 仅 OSS，
+   manifest_uri 必须是版本化 generic 路径。旧索引（如 2.8.16）无这两个字段时整段跳过。
+
+可选本地核对：--layer-package <dir> 逐字节核对本地层包 manifest/l2/l3 的 bytes/sha/uri，
+并核对 index manifest_uri 版本与包版本一致；--online-layers 匿名拉取同一 manifest_uri
+与各层做字节比对（默认不联网）。发布前可由发布器在写固定指针前先行调用。
 
 退出码：0 通过，1 不通过，2 用法错误，5 网络不可用。
 """
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -45,6 +53,26 @@ ANON_PROPOSAL_FORBIDDEN = ("review", "close", "promote", "sync", "admin")
 MANIFEST_SCHEMA = "ark.noahsark-index.manifest.v1"
 REGION_ORDER = ("system", "onboarding")
 SERVICE_KIND = "service"
+
+SCHEMA_AGENT_BOOTSTRAP = "ark.agent-bootstrap.v1"
+SCHEMA_AGENT_SYNC = "ark.agent-instruction-sync.v1"
+SCHEMA_AGENT_LAYERS = "ark.noahsark-agent-layers.v1"
+AGENT_SYNC_STATUS = ("planned", "available")
+# 层 -> 期望的 source / sync / marker；L1 仅本地，L2/L3 仅 OSS。
+AGENT_LAYER_SPECS = {
+    "l1": {"source": "local", "sync": False, "marker": "L1_ROLE"},
+    "l2": {"source": "oss", "sync": True, "marker": "L2_BASE"},
+    "l3": {"source": "oss", "sync": True, "marker": "L3_SYSTEM"},
+}
+AGENT_LAYER_NAMES = ("l2", "l3")
+AGENT_LAYER_FILES = {"l2": "l2.md", "l3": "l3.md"}
+# 版本化 generic 路径：https://<host>/.../agent-layers/generic/<vX.Y.Z>/manifest.json
+AGENT_LAYER_URI = re.compile(
+    r"^https://[A-Za-z0-9.\-]+/(?:[^/]+/)*agent-layers/generic/"
+    r"(?P<version>v\d+\.\d+\.\d+)/manifest\.json$"
+)
+SHA256_FORMAT = re.compile(r"^[0-9a-f]{64}$")
+LAYER_VERSION_FORMAT = re.compile(r"^v\d+\.\d+\.\d+$")
 
 EXIT_OK = 0
 EXIT_FAIL = 1
@@ -140,6 +168,204 @@ def check_manifest(out_dir, manifest, index, errors):
     index_services = {i.get("id") for i in index.get("items") or [] if i.get("kind") == SERVICE_KIND}
     if manifest_services != index_services:
         errors.append("manifest.services 与 index 服务条目不一致")
+
+
+def check_agent_layers(index, errors):
+    has_bootstrap = index.get("agent_bootstrap") is not None
+    has_sync = index.get("agent_instruction_sync") is not None
+    if not has_bootstrap and not has_sync:
+        return
+    if has_bootstrap != has_sync:
+        errors.append("agent_bootstrap 与 agent_instruction_sync 必须同时存在")
+        return
+    bootstrap = index.get("agent_bootstrap")
+    sync = index.get("agent_instruction_sync")
+    if not isinstance(bootstrap, dict):
+        errors.append("index.agent_bootstrap 必须是对象")
+        return
+    if not isinstance(sync, dict):
+        errors.append("index.agent_instruction_sync 必须是对象")
+        return
+    check_agent_bootstrap(bootstrap, errors)
+    check_agent_instruction_sync(sync, errors)
+
+
+def check_agent_bootstrap(bootstrap, errors):
+    if bootstrap.get("schema") != SCHEMA_AGENT_BOOTSTRAP:
+        errors.append("agent_bootstrap.schema 不是 %s" % SCHEMA_AGENT_BOOTSTRAP)
+    layers = bootstrap.get("layers")
+    if not isinstance(layers, dict):
+        errors.append("agent_bootstrap.layers 缺失或不是对象")
+        return
+    for name, spec in AGENT_LAYER_SPECS.items():
+        block = layers.get(name)
+        if not isinstance(block, dict):
+            errors.append("agent_bootstrap.layers.%s 缺失或不是对象" % name)
+            continue
+        if block.get("source") != spec["source"]:
+            errors.append("agent_bootstrap.layers.%s.source 必须是 %s" % (name, spec["source"]))
+        if block.get("sync") is not spec["sync"]:
+            errors.append(
+                "agent_bootstrap.layers.%s.sync 必须是 %s"
+                % (name, str(spec["sync"]).lower())
+            )
+        if block.get("marker") != spec["marker"]:
+            errors.append(
+                "agent_bootstrap.layers.%s.marker 必须是 %s" % (name, spec["marker"])
+            )
+    unknown = sorted(set(layers) - set(AGENT_LAYER_SPECS))
+    if unknown:
+        errors.append("agent_bootstrap.layers 含未知层: %s" % ", ".join(unknown))
+
+
+def check_agent_instruction_sync(sync, errors):
+    if sync.get("schema") != SCHEMA_AGENT_SYNC:
+        errors.append("agent_instruction_sync.schema 不是 %s" % SCHEMA_AGENT_SYNC)
+    status = sync.get("status")
+    if status not in AGENT_SYNC_STATUS:
+        errors.append(
+            "agent_instruction_sync.status 非法: %r（必须属于 %s）"
+            % (status, "/".join(AGENT_SYNC_STATUS))
+        )
+    if sync.get("enforce") is not False:
+        errors.append("agent_instruction_sync.enforce 必须为 false")
+    preserve = sync.get("preserve_markers")
+    if not isinstance(preserve, list) or "L1_ROLE" not in preserve:
+        errors.append("agent_instruction_sync.preserve_markers 必须包含 L1_ROLE")
+    replace = sync.get("replace_markers")
+    if not isinstance(replace, list) or set(replace) != {"L2_BASE", "L3_SYSTEM"}:
+        errors.append("agent_instruction_sync.replace_markers 必须恰为 L2_BASE 与 L3_SYSTEM")
+    uri = str(sync.get("manifest_uri") or "").strip()
+    if not AGENT_LAYER_URI.fullmatch(uri):
+        errors.append(
+            "agent_instruction_sync.manifest_uri 必须是版本化 generic 路径 "
+            "https://<host>/…/agent-layers/generic/<vX.Y.Z>/manifest.json"
+        )
+
+
+def validate_layer_manifest(manifest, errors):
+    if not isinstance(manifest, dict):
+        errors.append("层包 manifest 顶层必须是对象")
+        return None
+    if manifest.get("schema") != SCHEMA_AGENT_LAYERS:
+        errors.append("层包 manifest.schema 不是 %s" % SCHEMA_AGENT_LAYERS)
+    if manifest.get("node") != "generic":
+        errors.append("层包 manifest.node 必须是 generic")
+    if manifest.get("role") != "generic":
+        errors.append("层包 manifest.role 必须是 generic")
+    version = manifest.get("version")
+    if not isinstance(version, str) or not LAYER_VERSION_FORMAT.match(version):
+        errors.append("层包 manifest.version 必须是 vX.Y.Z 形态")
+        version = None
+    layers = manifest.get("layers")
+    if not isinstance(layers, dict) or set(layers) != set(AGENT_LAYER_NAMES):
+        errors.append("层包 manifest.layers 必须且只能包含 l2 与 l3")
+        return version
+    for name in AGENT_LAYER_NAMES:
+        spec = layers.get(name)
+        if not isinstance(spec, dict):
+            errors.append("层包 manifest.layers.%s 必须是对象" % name)
+            continue
+        if spec.get("uri") != AGENT_LAYER_FILES[name]:
+            errors.append(
+                "层包 manifest.layers.%s.uri 必须是相对名 %s"
+                % (name, AGENT_LAYER_FILES[name])
+            )
+        if version is not None and spec.get("version") != version:
+            errors.append(
+                "层包 manifest.layers.%s.version 必须等于包版本 %s" % (name, version)
+            )
+        size = spec.get("bytes")
+        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+            errors.append("层包 manifest.layers.%s.bytes 必须是正整数" % name)
+        digest = spec.get("sha256")
+        if not isinstance(digest, str) or not SHA256_FORMAT.match(digest):
+            errors.append("层包 manifest.layers.%s.sha256 必须是 64 位小写十六进制" % name)
+    return version
+
+
+def check_layer_package(package_dir, index, errors):
+    sync = index.get("agent_instruction_sync")
+    if not isinstance(sync, dict):
+        errors.append("--layer-package 需要 index 含 agent_instruction_sync 以便核对 manifest_uri")
+        return
+    package_dir = Path(package_dir)
+    try:
+        manifest = load(package_dir / "manifest.json")
+    except Fail as exc:
+        errors.append("层包 %s" % exc)
+        return
+    version = validate_layer_manifest(manifest, errors)
+    if not isinstance(manifest, dict):
+        return
+    layers = manifest.get("layers")
+    if isinstance(layers, dict):
+        for name in AGENT_LAYER_NAMES:
+            spec = layers.get(name)
+            if not isinstance(spec, dict) or spec.get("uri") != AGENT_LAYER_FILES[name]:
+                continue
+            path = package_dir / AGENT_LAYER_FILES[name]
+            if not path.is_file():
+                errors.append("层包缺少层文件: %s" % AGENT_LAYER_FILES[name])
+                continue
+            data = read_bytes(path)
+            size = spec.get("bytes")
+            if isinstance(size, int) and not isinstance(size, bool) and len(data) != size:
+                errors.append(
+                    "层包 %s 字节数不一致（清单 %d / 实际 %d）"
+                    % (AGENT_LAYER_FILES[name], size, len(data))
+                )
+            digest = spec.get("sha256")
+            if isinstance(digest, str) and hashlib.sha256(data).hexdigest() != digest:
+                errors.append("层包 %s sha256 不一致" % AGENT_LAYER_FILES[name])
+    uri = str(sync.get("manifest_uri") or "").strip()
+    match = AGENT_LAYER_URI.fullmatch(uri)
+    if match and version is not None and match.group("version") != version:
+        errors.append(
+            "index.agent_instruction_sync.manifest_uri 版本 %s 与本地层包版本 %s 不一致"
+            % (match.group("version"), version)
+        )
+
+
+def check_online_layers(index, errors):
+    import oss_publish
+    from urllib.parse import urljoin
+
+    sync = index.get("agent_instruction_sync")
+    if not isinstance(sync, dict):
+        errors.append("--online-layers 需要 index 含 agent_instruction_sync")
+        return
+    uri = str(sync.get("manifest_uri") or "").strip()
+    if not AGENT_LAYER_URI.fullmatch(uri):
+        errors.append("--online-layers 需要版本化 generic manifest_uri")
+        return
+    status, body = oss_publish.anon_get(uri)
+    if status != 200:
+        errors.append("层包 manifest 匿名读取失败: HTTP %s" % status)
+        return
+    try:
+        manifest = json.loads(body.decode("utf-8"))
+    except ValueError:
+        errors.append("线上层包 manifest 不是合法 JSON")
+        return
+    validate_layer_manifest(manifest, errors)
+    layers = manifest.get("layers") if isinstance(manifest, dict) else None
+    if not isinstance(layers, dict):
+        return
+    for name in AGENT_LAYER_NAMES:
+        spec = layers.get(name)
+        if not isinstance(spec, dict) or spec.get("uri") != AGENT_LAYER_FILES[name]:
+            continue
+        status, data = oss_publish.anon_get(urljoin(uri, AGENT_LAYER_FILES[name]))
+        if status != 200:
+            errors.append("%s 层匿名读取失败: HTTP %s" % (name, status))
+            continue
+        size = spec.get("bytes")
+        if isinstance(size, int) and not isinstance(size, bool) and len(data) != size:
+            errors.append("线上 %s 层字节数与清单不一致" % name)
+        digest = spec.get("sha256")
+        if isinstance(digest, str) and hashlib.sha256(data).hexdigest() != digest:
+            errors.append("线上 %s 层 sha256 与清单不一致" % name)
 
 
 def check_index(index, errors):
@@ -773,6 +999,15 @@ def main(argv=None):
     parser.add_argument("--online", action="store_true", help="匿名读取线上地址")
     parser.add_argument("--check-git", action="store_true", help="用 GitHub API 确认仓库存在")
     parser.add_argument("--skip-tools", action="store_true", help="跳过 secret_scan 与 time_lint")
+    parser.add_argument(
+        "--layer-package",
+        help="本地层包目录（manifest.json + l2.md/l3.md），逐字节核对并核对 index manifest_uri 版本",
+    )
+    parser.add_argument(
+        "--online-layers",
+        action="store_true",
+        help="匿名拉取线上层包 manifest 与各层并比对（默认不联网）",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
@@ -790,10 +1025,22 @@ def main(argv=None):
         check_index_urls(index, errors)
         check_markdown(out_dir, index, errors)
         check_manifest(out_dir, manifest, index, errors)
+        check_agent_layers(index, errors)
+        if args.layer_package:
+            check_layer_package(args.layer_package, index, errors)
         if not args.skip_tools:
             run_tools(out_dir, errors)
         summary["checks"]["offline"] = not errors
         summary["counts"] = index.get("counts")
+
+        if args.online_layers:
+            before = len(errors)
+            try:
+                check_online_layers(index, errors)
+                summary["checks"]["online_layers"] = len(errors) == before
+            except Exception as exc:  # noqa: BLE001
+                errors.append("线上层包检查异常: %s" % exc)
+                summary["checks"]["online_layers"] = False
 
         if args.online:
             before = len(errors)
