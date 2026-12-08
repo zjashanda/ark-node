@@ -32,6 +32,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from ark_node.agent_sync import render_description  # noqa: E402
+
 DEFAULT_SERVER = "https://lsagents.listenai.com"
 DEFAULT_INDEX = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json"
 
@@ -203,14 +205,15 @@ def update_description(
     apply: bool,
 ) -> str | None:
     description = str(agent.get("description") or "")
-    if "index " not in description:
+    if not version:
         return None
-    parts = description.split("index ", 1)
-    tail = parts[1]
-    old = tail.split()[0].rstrip("，,。.;；）（()") if tail.split() else ""
-    if not old or old == version:
+    new_description, meta = render_description(
+        description,
+        version,
+        str(agent.get("name") or ""),
+    )
+    if not meta["changed"]:
         return None
-    new_description = description.replace(f"index {old}", f"index {version}", 1)
     if not apply:
         return new_description
     run_multica(
@@ -220,7 +223,6 @@ def update_description(
         timeout,
     )
     return new_description
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Migrate NoahsArk platform agents to agent-sync")

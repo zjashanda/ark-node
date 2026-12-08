@@ -33,6 +33,9 @@ LEGACY_PRESERVE_MARKERS = ("ARK_LOCAL", "ARK_ENDPOINTS")
 LEGACY_SELF_SYNC_HEADING_RE = re.compile(r"(?m)^##[ \t]+自更新[ \t]*\r?$")
 SECTION_HEADING_RE = re.compile(r"(?m)^##[ \t]+")
 AGENT_RULES_TOKEN = "agent-rules.json"
+DESCRIPTION_RULESET_RE = re.compile(r"\u4f53\u7cfb\u89c4\u5219\u96c6\s+([^\s\uff0c,\u3002;\uff1b\uff08\uff09)]+)")
+DESCRIPTION_INDEX_RE = re.compile(r"\bindex\s+([0-9]+(?:\.[0-9]+)*)", re.IGNORECASE)
+DESCRIPTION_RULESET_TOKEN = "\u4f53\u7cfb\u89c4\u5219\u96c6"
 LEGACY_SELF_SYNC_END = "<!-- TIER1:END -->"
 
 
@@ -72,6 +75,45 @@ class SyncError(RuntimeError):
 
 def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+def render_description(current: str, version: str, agent_name: str = "") -> tuple[str, dict[str, Any]]:
+    """Return a canonical description and metadata without deleting identity text."""
+    original = (current or "").strip()
+    text = original
+    has_ruleset = bool(DESCRIPTION_RULESET_RE.search(text))
+    has_index = bool(DESCRIPTION_INDEX_RE.search(text))
+    if not text:
+        text = (
+            f"{agent_name or 'NoahsArk agent'}\uff1b"
+            f"{DESCRIPTION_RULESET_TOKEN} {version}\uff08index {version}\uff09\u3002"
+        )
+    else:
+        if has_ruleset:
+            text = DESCRIPTION_RULESET_RE.sub(
+                f"{DESCRIPTION_RULESET_TOKEN} {version}", text, count=1
+            )
+        if has_index:
+            text = DESCRIPTION_INDEX_RE.sub(f"index {version}", text, count=1)
+        if not has_ruleset and not has_index:
+            text = text.rstrip("\u3002.;\uff1b ") + (
+                f"\uff1b{DESCRIPTION_RULESET_TOKEN} {version}\uff08index {version}\uff09\u3002"
+            )
+        elif has_ruleset and not has_index:
+            text = DESCRIPTION_RULESET_RE.sub(
+                f"{DESCRIPTION_RULESET_TOKEN} {version}\uff08index {version}\uff09",
+                text,
+                count=1,
+            )
+        elif not has_ruleset and has_index:
+            text = text.rstrip("\u3002.;\uff1b ") + f"\uff1b{DESCRIPTION_RULESET_TOKEN} {version}\u3002"
+    meta = {
+        "changed": text != original,
+        "has_ruleset": has_ruleset,
+        "has_index": has_index,
+        "original": original,
+        "rendered": text,
+    }
+    return text, meta
 
 
 def extract_block(text: str, marker: str) -> str | None:
@@ -504,18 +546,21 @@ def multica_update(
     instructions: str,
     timeout: float,
     retries: int,
+    description: str | None = None,
 ) -> None:
     def call() -> None:
+        command = [
+            *_multica_base(bin_path, workspace_id),
+            "update",
+            agent_id,
+            "--instructions",
+            instructions,
+        ]
+        if description is not None:
+            command.extend(["--description", description])
+        command.extend(["--output", "json"])
         result = subprocess.run(
-            [
-                *_multica_base(bin_path, workspace_id),
-                "update",
-                agent_id,
-                "--instructions",
-                instructions,
-                "--output",
-                "json",
-            ],
+            command,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -624,6 +669,13 @@ def sync_platform(args: argparse.Namespace) -> int:
         migrate_legacy_self_sync=bool(getattr(args, "migrate_legacy_self_sync", False)),
     )
     after_sha = sha256_text(rendered)
+    current_description = str(agent.get("description") or "")
+    expected_description, description_meta = render_description(
+        current_description,
+        str(index.get("version") or ""),
+        str(agent.get("name") or ""),
+    )
+    description_changed = expected_description != current_description
 
     if meta.get("legacy_self_sync_pending") and args.apply:
         raise SyncError(
@@ -659,6 +711,12 @@ def sync_platform(args: argparse.Namespace) -> int:
         "overlays": {name: digest for name, (_text, digest) in layers["overlays"].items()},
         "instructions_before_sha256": before_sha,
         "instructions_after_sha256": after_sha,
+        "description_before": current_description,
+        "description_after": expected_description,
+        "description_changed": description_changed,
+        "description_has_version_marker": bool(
+            description_meta["has_ruleset"] or description_meta["has_index"]
+        ),
         "tier1_sha256": meta["tier1_sha256"],
         "tier1_preserved": meta["tier1_preserved"],
         "preserved_kind": meta["preserved_kind"],
@@ -677,11 +735,6 @@ def sync_platform(args: argparse.Namespace) -> int:
         "updated_at": util.now_display(),
     }
 
-    if before_sha == after_sha:
-        receipt["status"] = "PASS"
-        util.emit({"ok": True, "skip": True, "reason": "already up to date", "receipt": receipt})
-        return util.EXIT_OK
-
     if blockers:
         receipt["status"] = "BLOCKED"
         if args.apply:
@@ -690,6 +743,12 @@ def sync_platform(args: argparse.Namespace) -> int:
             return util.EXIT_FAIL
         util.emit({"ok": False, "mode": "check", **receipt})
         return util.EXIT_FAIL
+
+    if before_sha == after_sha and not description_changed:
+        receipt["status"] = "PASS"
+        receipt["description_updated"] = False
+        util.emit({"ok": True, "skip": True, "reason": "already up to date", "receipt": receipt})
+        return util.EXIT_OK
 
     if not args.apply:
         util.emit(
@@ -702,6 +761,8 @@ def sync_platform(args: argparse.Namespace) -> int:
                 "agent_id": agent_id,
                 "before_sha256": before_sha,
                 "after_sha256": after_sha,
+                "description_changed": description_changed,
+                "description_after": expected_description,
                 "repos": gate["repos"],
             }
         )
@@ -713,11 +774,16 @@ def sync_platform(args: argparse.Namespace) -> int:
 
     attempts = 0
     baseline = current
+    baseline_description = current_description
     target = rendered
+    target_description = expected_description
     for attempts in range(1, args.retries + 1):
-        live = agent_instructions(multica_get(args.multica_bin, workspace_id, agent_id, args.timeout, 1))
-        if live != baseline:
+        live_agent = multica_get(args.multica_bin, workspace_id, agent_id, args.timeout, 1)
+        live = agent_instructions(live_agent)
+        live_description = str(live_agent.get("description") or "")
+        if live != baseline or live_description != baseline_description:
             baseline = live
+            baseline_description = live_description
             target, meta = render_instructions(
                 live,
                 version=str(index.get("version") or ""),
@@ -731,20 +797,51 @@ def sync_platform(args: argparse.Namespace) -> int:
                 agent_name=str(agent.get("name") or ""),
                 migrate_legacy_self_sync=bool(getattr(args, "migrate_legacy_self_sync", False)),
             )
-        multica_update(args.multica_bin, workspace_id, agent_id, target, args.timeout, 1)
-        readback = agent_instructions(multica_get(args.multica_bin, workspace_id, agent_id, args.timeout, 1))
-        if readback == target:
+            target_description, _ = render_description(
+                live_description,
+                str(index.get("version") or ""),
+                str(agent.get("name") or ""),
+            )
+        multica_update(
+            args.multica_bin,
+            workspace_id,
+            agent_id,
+            target,
+            args.timeout,
+            1,
+            description=target_description,
+        )
+        readback_agent = multica_get(args.multica_bin, workspace_id, agent_id, args.timeout, 1)
+        readback = agent_instructions(readback_agent)
+        readback_description = str(readback_agent.get("description") or "")
+        if readback == target and readback_description == target_description:
             break
         if attempts < args.retries:
             time.sleep(min(5.0, 1.0 * attempts))
     else:
-        multica_update(args.multica_bin, workspace_id, agent_id, current, args.timeout, 1)
+        multica_update(
+            args.multica_bin,
+            workspace_id,
+            agent_id,
+            current,
+            args.timeout,
+            1,
+            description=current_description,
+        )
         raise SyncError(
             "READBACK_MISMATCH",
-            "instructions readback differs after update; rolled back",
+            "instructions or description readback differs after update; rolled back",
             stage="readback",
-            expected=sha256_text(target),
-            actual=sha256_text(readback if 'readback' in locals() else ""),
+            expected={
+                "instructions_sha256": sha256_text(target),
+                "description_sha256": sha256_text(target_description),
+            },
+            actual={
+                "instructions_sha256": sha256_text(readback if 'readback' in locals() else ""),
+                "description_sha256": sha256_text(
+                    readback_description if 'readback_description' in locals() else ""
+                ),
+            },
         )
 
     receipt.update(
@@ -753,6 +850,9 @@ def sync_platform(args: argparse.Namespace) -> int:
             "attempts": attempts,
             "instructions_before_sha256": sha256_text(current),
             "instructions_after_sha256": sha256_text(readback),
+            "description_before": current_description,
+            "description_after": readback_description,
+            "description_updated": readback_description != current_description,
             "backup_path": str(backup_path),
         }
     )

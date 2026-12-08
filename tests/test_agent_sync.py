@@ -194,6 +194,23 @@ class RenderTest(unittest.TestCase):
         self.assertNotIn("old l2", rendered)
         self.assertTrue(meta["tier1_preserved"])
 
+    def test_render_description_rewrites_ruleset_and_index(self) -> None:
+        current = (
+            "\u7ed1\u5b9a pvm1005 \u7684\u9526\u8863\u536b\uff1b"
+            "\u4f53\u7cfb\u89c4\u5219\u96c6 2026-12-04.7\uff08index 2.9.0\uff09\u3002"
+        )
+        rendered, meta = agent_sync.render_description(current, "2.9.1", "\u9526\u8863\u536b\u00b7pvm1005")
+        self.assertIn("\u4f53\u7cfb\u89c4\u5219\u96c6 2.9.1", rendered)
+        self.assertIn("index 2.9.1", rendered)
+        self.assertNotIn("2026-12-04.7", rendered)
+        self.assertTrue(meta["changed"])
+
+    def test_render_description_appends_versions_when_missing(self) -> None:
+        rendered, meta = agent_sync.render_description("\u53ea\u6267\u884c\u672c\u8282\u70b9\u4efb\u52a1\u3002", "2.9.1")
+        self.assertIn("\u4f53\u7cfb\u89c4\u5219\u96c6 2.9.1", rendered)
+        self.assertIn("index 2.9.1", rendered)
+        self.assertTrue(meta["changed"])
+
     def test_missing_tier1_rejected(self) -> None:
         with self.assertRaises(agent_sync.SyncError) as caught:
             agent_sync.render_instructions(
@@ -380,7 +397,10 @@ class PlatformSyncTest(unittest.TestCase):
         self.index = make_layers(self.root)
         self.receipts = self.root / "receipts"
         self.backups = self.root / "backups"
-        self.state = {"instructions": CURRENT}
+        self.state = {
+            "instructions": CURRENT,
+            "description": "\u7ed1\u5b9a pvm1005\uff1b\u4f53\u7cfb\u89c4\u5219\u96c6 2026-12-04.7\uff08index 2.9.0\uff09\u3002",
+        }
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -405,10 +425,18 @@ class PlatformSyncTest(unittest.TestCase):
         )
 
     def fake_get(self, *_args, **_kwargs) -> dict:
-        return {"id": "ag", "name": "test", "instructions": self.state["instructions"]}
+        return {
+            "id": "ag",
+            "name": "test",
+            "instructions": self.state["instructions"],
+            "description": self.state["description"],
+        }
 
-    def fake_update(self, _bin, _ws, _agent, text, *_args, **_kwargs) -> None:
+    def fake_update(self, _bin, _ws, _agent, text, _timeout=None, _retries=None,
+                    description=None, **_kwargs) -> None:
         self.state["instructions"] = text
+        if description is not None:
+            self.state["description"] = description
 
     def test_check_does_not_write(self) -> None:
         with mock.patch.dict(os.environ, {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"}, clear=False):
@@ -429,6 +457,35 @@ class PlatformSyncTest(unittest.TestCase):
         self.assertIn("我是 pvm1005 的锦衣卫。", self.state["instructions"])
         self.assertIn("ruleset 2.9.1", self.state["instructions"])
         self.assertTrue(any(self.receipts.rglob("*.json")))
+
+    def test_apply_updates_stale_description_ruleset(self) -> None:
+        with mock.patch.dict(os.environ, {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"}, clear=False):
+            with mock.patch.object(agent_sync, "multica_get", self.fake_get):
+                with mock.patch.object(agent_sync, "multica_update", self.fake_update):
+                    code = agent_sync.sync_platform(self.args(apply=True))
+        self.assertEqual(code, 0)
+        self.assertIn("\u4f53\u7cfb\u89c4\u5219\u96c6 2.9.1", self.state["description"])
+        self.assertIn("index 2.9.1", self.state["description"])
+        self.assertNotIn("2026-12-04.7", self.state["description"])
+
+    def test_description_only_change_is_not_skipped(self) -> None:
+        # First apply makes instructions current; then make only description stale.
+        with mock.patch.dict(os.environ, {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"}, clear=False):
+            with mock.patch.object(agent_sync, "multica_get", self.fake_get):
+                with mock.patch.object(agent_sync, "multica_update", self.fake_update):
+                    code = agent_sync.sync_platform(self.args(apply=True))
+        self.assertEqual(code, 0)
+        self.state["description"] = (
+            "\u7ed1\u5b9a pvm1005\uff1b\u4f53\u7cfb\u89c4\u5219\u96c6 2026-12-04.7"
+            "\uff08index 2.9.1\uff09\u3002"
+        )
+        with mock.patch.dict(os.environ, {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"}, clear=False):
+            with mock.patch.object(agent_sync, "multica_get", self.fake_get):
+                with mock.patch.object(agent_sync, "multica_update", self.fake_update):
+                    code = agent_sync.sync_platform(self.args(apply=True))
+        self.assertEqual(code, 0)
+        self.assertIn("\u4f53\u7cfb\u89c4\u5219\u96c6 2.9.1", self.state["description"])
+        self.assertNotIn("2026-12-04.7", self.state["description"])
 
     def test_planned_status_blocks_apply(self) -> None:
         index = json.loads(self.index.read_text(encoding="utf-8"))

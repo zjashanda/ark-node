@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from ark_node.agent_sync import render_description  # noqa: E402
+
 DEFAULT_INDEX = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json"
 DEFAULT_SERVER = "https://lsagents.listenai.com"
 
@@ -119,6 +121,14 @@ def main(argv: list[str] | None = None) -> int:
             problems = []
             if actual_ruleset != str(index.get("version")):
                 problems.append(f"ruleset={actual_ruleset}")
+            current_description = str(agent.get("description") or "")
+            expected_description, _ = render_description(
+                current_description,
+                str(index.get("version") or ""),
+                str(agent.get("name") or ""),
+            )
+            if expected_description.strip() != current_description.strip():
+                problems.append("description version stale")
             preserved = preserved_text(text)
             if "agent-rules.json" in preserved:
                 problems.append("agent-rules.json referenced")
