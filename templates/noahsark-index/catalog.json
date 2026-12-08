@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.9.2",
+  "version": "2.9.3",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
@@ -1287,7 +1287,7 @@
           "kind": "git",
           "title": "ark-node 节点入口",
           "status": "available",
-          "version": "main@4fca24e28643",
+          "version": "main@59e6562db691",
           "roles": [
             "external-reader",
             "coordinator",
@@ -1298,7 +1298,7 @@
           "requires": [],
           "git": "zjashanda/ark-node",
           "file": "README.md",
-          "commit": "4fca24e28643a5405d8d04194153fe17afa3f4d0",
+          "commit": "59e6562db6911a2e1cb7e09a6a904f2e54681095",
           "summary": "identity/probe/init/env/fetch 一套 CLI，Windows 与 Linux 共用；节点身份与目录契约的入口。"
         },
         {
@@ -1585,7 +1585,7 @@
           "kind": "git",
           "title": "节点命令行入口",
           "status": "available",
-          "version": "main@4fca24e28643",
+          "version": "main@59e6562db691",
           "roles": [
             "node-executor",
             "hardware-bench",
@@ -1596,7 +1596,7 @@
           ],
           "git": "zjashanda/ark-node",
           "file": "bin/ark-node",
-          "commit": "4fca24e28643a5405d8d04194153fe17afa3f4d0",
+          "commit": "59e6562db6911a2e1cb7e09a6a904f2e54681095",
           "summary": "节点侧统一入口命令：环境同步、目录初始化、身份与探测、取件；Windows 用 bin/ark-node.ps1。"
         }
       ]
@@ -1782,7 +1782,7 @@
           "kind": "git",
           "title": "ark-node · 节点运行时",
           "status": "available",
-          "version": "main@4fca24e28643",
+          "version": "main@59e6562db691",
           "roles": [
             "coordinator",
             "node-executor",
@@ -1790,7 +1790,7 @@
           ],
           "requires": [],
           "git": "zjashanda/ark-node",
-          "commit": "4fca24e28643a5405d8d04194153fe17afa3f4d0",
+          "commit": "59e6562db6911a2e1cb7e09a6a904f2e54681095",
           "summary": "节点侧能力：环境同步、目录初始化、身份与探测、取件；本总览的源文件也在本仓库。"
         },
         {
