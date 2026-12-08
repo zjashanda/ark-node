@@ -135,6 +135,28 @@ def _wrap(layer: str, text: str) -> str:
     return f"<!-- {begin} -->\n{text.strip()}\n<!-- {end} -->"
 
 
+def _wrap_marker(name: str, text: str) -> str:
+    return f"<!-- {name}:BEGIN -->\n{text.strip()}\n<!-- {name}:END -->"
+
+
+def _marker_pattern(name: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"<!--\s*{re.escape(name)}:BEGIN\s*-->.*?<!--\s*{re.escape(name)}:END\s*-->\s*",
+        re.DOTALL,
+    )
+
+
+def _legacy_l1(text: str) -> str:
+    """旧 agent.md 没有 L1 标记时，只取 L2/L3 之前的内容，避免把旧层包进 L1。"""
+    positions = []
+    for layer in ("l2", "l3"):
+        begin, _ = LAYER_MARKERS[layer]
+        match = re.search(rf"<!--\s*{re.escape(begin)}\s*-->", text)
+        if match:
+            positions.append(match.start())
+    return text[: min(positions)].strip() if positions else text.strip()
+
+
 def _replace_layer(document: str, layer: str, body: str) -> str:
     begin, end = LAYER_MARKERS[layer]
     block = _wrap(layer, body)
@@ -221,21 +243,40 @@ def run(args: argparse.Namespace) -> int:
         _verify_blob(data, spec, layer)
         blobs[layer] = data.decode("utf-8")
 
+    overlays: dict[str, str] = {}
+    for name, spec in sorted((manifest.get("overlays") or {}).items()):
+        if not isinstance(spec, dict):
+            raise BootstrapError(f"manifest overlay invalid: {name}")
+        raw_uri = spec.get("url") or spec.get("uri") or spec.get("key")
+        if not raw_uri:
+            raise BootstrapError(f"manifest overlay uri missing: {name}")
+        uri = _resolve_uri(str(raw_uri), manifest_uri)
+        data = _read_uri(uri, args.timeout)
+        _verify_blob(data, spec, name)
+        overlays[str(name)] = data.decode("utf-8")
+
     ctx = _context(args)
     session_path = agent_dir / "session.json"
     receipt_path = agent_dir / "sync-receipt.json"
     agent_path = agent_dir / "agent.md"
     old = agent_path.read_text(encoding="utf-8") if agent_path.exists() else ""
     if old:
-        l1 = _extract_layer(old, "l1")
+        if _has_layer(old, "l1"):
+            l1 = _extract_layer(old, "l1")
+            document = old
+        else:
+            l1 = _legacy_l1(old)
+            document = _wrap("l1", l1)
         l1_sha256 = hashlib.sha256(_wrap("l1", l1).encode()).hexdigest()
-        document = old if _has_layer(old, "l1") else _wrap("l1", l1)
     else:
         l1 = _initial_l1(ctx)
         l1_sha256 = hashlib.sha256(_wrap("l1", l1).encode()).hexdigest()
         document = _wrap("l1", l1)
     document = _replace_layer(document, "l2", blobs["l2"])
     document = _replace_layer(document, "l3", blobs["l3"])
+    document = re.sub(r"<!--\s*OVERLAY_[A-Z0-9_]+:BEGIN\s*-->.*?<!--\s*OVERLAY_[A-Z0-9_]+:END\s*-->\s*", "", document, flags=re.DOTALL)
+    for name, text in sorted(overlays.items()):
+        document = document.rstrip() + "\n\n" + _wrap_marker(f"OVERLAY_{name.upper()}", text) + "\n"
     l1_preserved = bool(old) and l1_sha256 == hashlib.sha256(
         _wrap("l1", _extract_layer(document, "l1")).encode()
     ).hexdigest()
@@ -246,6 +287,10 @@ def run(args: argparse.Namespace) -> int:
         "index_version": index_json.get("version"),
         "l2_version": manifest.get("layers", {}).get("l2", {}).get("version"),
         "l3_version": manifest.get("layers", {}).get("l3", {}).get("version"),
+        "overlays": {
+            name: str((manifest.get("overlays") or {}).get(name, {}).get("version") or "")
+            for name in overlays
+        },
     }
     receipt = {
         "schema": SCHEMA_RECEIPT,
@@ -256,6 +301,10 @@ def run(args: argparse.Namespace) -> int:
         "l1_sha256": l1_sha256,
         "l2_sha256": hashlib.sha256(blobs["l2"].encode()).hexdigest(),
         "l3_sha256": hashlib.sha256(blobs["l3"].encode()).hexdigest(),
+        "overlays": {
+            name: hashlib.sha256(text.encode("utf-8")).hexdigest()
+            for name, text in overlays.items()
+        },
         "context_kind": ctx["context_kind"],
         "session_id": ctx["session_id"],
         "updated_at": util.now_display(),

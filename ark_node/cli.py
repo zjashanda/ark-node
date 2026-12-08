@@ -75,6 +75,42 @@ def build_parser() -> argparse.ArgumentParser:
     bootstrap.add_argument("--dry-run", action="store_true", help="只校验并输出，不写本地文件")
     bootstrap.add_argument("--json", action="store_true", help="机器可读输出")
 
+    # ------------------------------------------------------------ context
+    ctx = sub.add_parser("context", help="判定平台智能体或本地会话上下文")
+    ctx_sub = ctx.add_subparsers(dest="context_command", metavar="<action>")
+    ctx_detect = ctx_sub.add_parser("detect", help="输出 ark.execution-context.v1")
+    ctx_detect.add_argument("--context", choices=["platform", "local"], default=None)
+    ctx_detect.add_argument("--validate-platform", action="store_true")
+    ctx_detect.add_argument("--multica-bin", default="multica")
+    ctx_detect.add_argument("--timeout", type=float, default=15.0)
+    ctx_detect.add_argument("--out", default=None)
+    ctx_detect.add_argument("--json", action="store_true")
+
+    # ---------------------------------------------------------- agent-sync
+    sync = sub.add_parser("agent-sync", help="同步平台 instructions 或本地 agent.md")
+    sync.add_argument("--mode", required=True, choices=["platform", "local"])
+    sync.add_argument("--apply", action="store_true", help="真正写入；缺省只读")
+    sync.add_argument("--workspace-id", default=None)
+    sync.add_argument("--agent-id", default=None)
+    sync.add_argument("--run-id", default=None)
+    sync.add_argument("--index-uri", default=None)
+    sync.add_argument("--agent-dir", default=None)
+    sync.add_argument("--repos-root", default="repos")
+    sync.add_argument("--required-repos", default="ark-kb,ark-node,lstest,burner")
+    sync.add_argument("--skip-repos", action="store_true")
+    sync.add_argument("--receipt-dir", default=None)
+    sync.add_argument("--backup-dir", default=None)
+    sync.add_argument("--multica-bin", default="multica")
+    sync.add_argument("--timeout", type=float, default=20.0)
+    sync.add_argument("--retries", type=int, default=3)
+    sync.add_argument("--allow-repair", action="store_true")
+    sync.add_argument("--node", default=None)
+    sync.add_argument("--runtime", default=None)
+    sync.add_argument("--session-id", default=None)
+    sync.add_argument("--local-platform", choices=["codex", "opencode"], default=None)
+    sync.add_argument("--skip-receipt", action="store_true")
+    sync.add_argument("--json", action="store_true")
+
     # -------------------------------------------------------------- fetch
     fetch = sub.add_parser("fetch", help="安全取件（status/index/fetch/archive）")
     fetch.add_argument("argv", nargs=argparse.REMAINDER, help="透传给 fetch 子命令")
@@ -109,6 +145,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             from . import bootstrap
 
             return bootstrap.run(args)
+        if args.command == "context":
+            from . import context
+
+            return context.run(args)
+        if args.command == "agent-sync":
+            from . import agent_sync
+
+            return agent_sync.run(args)
         if args.command == "fetch":
             from . import fetch as fetch_mod
 

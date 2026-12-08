@@ -1,0 +1,689 @@
+"""智能体说明同步器。
+
+平台模式：读取 Multica agent instructions，保留 TIER1，替换 ARK_RULES。
+本地模式：复用 bootstrap 写 agent.md。
+默认只读；--apply 才写平台或本地文件。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from . import bootstrap, context as context_mod, identity, util
+
+SCHEMA_RECEIPT = "ark.agent-sync-receipt.v1"
+DEFAULT_INDEX = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json"
+CORE_REPOS = ("ark-kb", "ark-node", "lstest", "burner")
+
+TIER1_RE = re.compile(r"<!--\s*TIER1:BEGIN\s*-->.*?<!--\s*TIER1:END\s*-->", re.DOTALL)
+ARK_RE = re.compile(r"<!--\s*ARK_RULES:BEGIN\s*-->.*?<!--\s*ARK_RULES:END\s*-->", re.DOTALL)
+RULESET_RE = re.compile(r"<!--\s*ruleset\s+(\S+)([^>]*)-->")
+ATTR_RE = re.compile(r"([A-Za-z0-9_]+)=([^\s>]+)")
+
+
+class SyncError(RuntimeError):
+    def __init__(
+        self,
+        code: str,
+        detail: str,
+        *,
+        stage: str = "preflight",
+        target: str | None = None,
+        expected: Any = None,
+        actual: Any = None,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+        self.detail = detail
+        self.stage = stage
+        self.target = target
+        self.expected = expected
+        self.actual = actual
+        self.retryable = retryable
+
+    def as_dict(self, attempts: int = 1) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "stage": self.stage,
+            "target": self.target,
+            "expected": self.expected,
+            "actual": self.actual,
+            "retryable": self.retryable,
+            "attempts": attempts,
+            "detail": self.detail,
+        }
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def extract_block(text: str, marker: str) -> str | None:
+    pattern = TIER1_RE if marker == "TIER1" else ARK_RE
+    match = pattern.search(text)
+    return match.group(0) if match else None
+
+
+def wrap_block(marker: str, body: str) -> str:
+    return f"<!-- {marker}:BEGIN -->\n{body.strip()}\n<!-- {marker}:END -->"
+
+
+def replace_block(text: str, marker: str, block: str) -> str:
+    pattern = TIER1_RE if marker == "TIER1" else ARK_RE
+    if pattern.search(text):
+        return pattern.sub(lambda _: block, text, count=1)
+    return text.rstrip() + "\n\n" + block + "\n"
+
+
+def parse_ruleset(block: str | None) -> tuple[str | None, dict[str, str]]:
+    if not block:
+        return None, {}
+    match = RULESET_RE.search(block)
+    if not match:
+        return None, {}
+    return match.group(1), dict(ATTR_RE.findall(match.group(2)))
+
+
+def render_instructions(
+    current: str,
+    *,
+    version: str,
+    l2: str,
+    l3: str,
+    l2_sha256: str,
+    l3_sha256: str,
+    overlays: dict[str, tuple[str, str]] | None = None,
+    allow_repair: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    tier1 = extract_block(current, "TIER1")
+    if not tier1:
+        raise SyncError(
+            "UNSUPPORTED_AGENT_TEMPLATE",
+            "instructions missing TIER1 marker",
+            stage="template",
+        )
+
+    overlay_parts: list[str] = []
+    domains: list[str] = []
+    for name, (text, _digest) in sorted((overlays or {}).items()):
+        domains.append(name)
+        overlay_parts.append(wrap_block(f"OVERLAY_{name.upper()}", text))
+
+    header = (
+        f"<!-- ruleset {version} domains={','.join(domains) or 'generic'} "
+        f"l2={l2_sha256[:12]} l3={l3_sha256[:12]} -->"
+    )
+    body = "\n\n".join(
+        [header, wrap_block("L2_BASE", l2), wrap_block("L3_SYSTEM", l3), *overlay_parts]
+    )
+    new_ark = wrap_block("ARK_RULES", body)
+
+    old_ark = extract_block(current, "ARK_RULES")
+    old_version, _ = parse_ruleset(old_ark)
+    if old_ark and old_version == version and old_ark != new_ark and not allow_repair:
+        raise SyncError(
+            "VERSION_COLLISION",
+            "same release version but different ARK_RULES",
+            stage="template",
+            expected=sha256_text(old_ark),
+            actual=sha256_text(new_ark),
+        )
+
+    rendered = replace_block(current, "ARK_RULES", new_ark)
+    tier1_after = extract_block(rendered, "TIER1")
+    if tier1_after != tier1:
+        raise SyncError("TIER1_MUTATED", "TIER1 changed during render", stage="template")
+    return rendered, {
+        "tier1_sha256": sha256_text(tier1),
+        "tier1_preserved": True,
+        "old_ruleset": old_version,
+    }
+
+
+def load_index(index_uri: str, timeout: float) -> dict[str, Any]:
+    payload, _ = bootstrap._json_uri(bootstrap._index_json_uri(index_uri), timeout)
+    return payload
+
+
+def load_layers(index_uri: str, sync: dict[str, Any], timeout: float, retries: int = 3) -> dict[str, Any]:
+    manifest_raw = str(sync.get("manifest_uri") or "").strip()
+    if not manifest_raw:
+        raise SyncError("BLOCKED_STALE_AGENT_LAYERS", "manifest_uri missing", stage="layers")
+    manifest_uri = bootstrap._resolve_uri(manifest_raw, index_uri)
+    manifest = _fetch_json(manifest_uri, timeout, retries)
+    layers = manifest.get("layers")
+    if not isinstance(layers, dict) or not isinstance(layers.get("l2"), dict) or not isinstance(layers.get("l3"), dict):
+        raise SyncError("BLOCKED_STALE_AGENT_LAYERS", "manifest must contain l2 and l3", stage="layers")
+
+    blobs: dict[str, str] = {}
+    digests: dict[str, str] = {}
+    for name in ("l2", "l3"):
+        spec = layers[name]
+        raw = spec.get("url") or spec.get("uri") or spec.get("key")
+        if not raw:
+            raise SyncError("BLOCKED_STALE_AGENT_LAYERS", f"{name} uri missing", stage="layers")
+        uri = bootstrap._resolve_uri(str(raw), manifest_uri)
+        data = _fetch_bytes(uri, timeout, retries)
+        try:
+            bootstrap._verify_blob(data, spec, name)
+        except bootstrap.BootstrapError as exc:
+            raise SyncError(
+                "BLOCKED_STALE_AGENT_LAYERS",
+                str(exc),
+                stage="layers",
+                target=name,
+                expected=spec.get("sha256"),
+                actual=hashlib.sha256(data).hexdigest(),
+            ) from exc
+        blobs[name] = data.decode("utf-8")
+        digests[name] = hashlib.sha256(data).hexdigest()
+
+    overlays: dict[str, tuple[str, str]] = {}
+    for name, spec in sorted((manifest.get("overlays") or {}).items()):
+        if not isinstance(spec, dict):
+            raise SyncError("BLOCKED_STALE_AGENT_LAYERS", f"overlay {name} invalid", stage="layers")
+        raw = spec.get("url") or spec.get("uri") or spec.get("key")
+        if not raw:
+            raise SyncError("BLOCKED_STALE_AGENT_LAYERS", f"overlay {name} uri missing", stage="layers")
+        uri = bootstrap._resolve_uri(str(raw), manifest_uri)
+        data = _fetch_bytes(uri, timeout, retries)
+        try:
+            bootstrap._verify_blob(data, spec, name)
+        except bootstrap.BootstrapError as exc:
+            raise SyncError("BLOCKED_STALE_AGENT_LAYERS", str(exc), stage="layers", target=name) from exc
+        overlays[name] = (data.decode("utf-8"), hashlib.sha256(data).hexdigest())
+
+    return {
+        "manifest_uri": manifest_uri,
+        "manifest": manifest,
+        "l2": blobs["l2"],
+        "l3": blobs["l3"],
+        "l2_sha256": digests["l2"],
+        "l3_sha256": digests["l3"],
+        "overlays": overlays,
+        "version": str(manifest.get("version") or ""),
+    }
+
+
+def _fetch_bytes(uri: str, timeout: float, retries: int) -> bytes:
+    return _retry(lambda: bootstrap._read_uri(uri, timeout), retries, f"read {uri}")
+
+
+def _fetch_json(uri: str, timeout: float, retries: int) -> dict[str, Any]:
+    return _retry(lambda: bootstrap._json_uri(uri, timeout)[0], retries, f"read {uri}")
+
+
+def _retry(fn: Callable[[], Any], retries: int, label: str) -> Any:
+    attempts = max(1, int(retries))
+    last: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return fn()
+        except SyncError as exc:
+            if not exc.retryable:
+                raise
+            last = exc
+            if attempt == attempts:
+                break
+            time.sleep(min(10.0, 2.0 * attempt))
+        except Exception as exc:  # noqa: BLE001 - 网络类错误统一重试
+            last = exc
+            if attempt == attempts:
+                break
+            time.sleep(min(10.0, 2.0 * attempt))
+    raise SyncError(
+        "FAILED_RETRY_EXHAUSTED",
+        f"{label}: {type(last).__name__}: {last}",
+        stage="network",
+        retryable=True,
+    ) from last
+
+
+def collect_repo_pins(index: dict[str, Any]) -> dict[str, str]:
+    pins: dict[str, str] = {}
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            ident = str(value.get("id") or "")
+            if value.get("kind") == "git" or ident.startswith("git."):
+                name = ident.split(".", 1)[1] if "." in ident else ident
+                commit = value.get("commit") or value.get("source_commit")
+                if name and commit:
+                    pins[name] = str(commit)
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(index.get("items") or [])
+    top = index.get("git") or {}
+    repo = str(top.get("repo") or "")
+    if repo and top.get("commit"):
+        pins.setdefault(repo.rsplit("/", 1)[-1], str(top["commit"]))
+    return pins
+
+
+def repo_gate(
+    index: dict[str, Any],
+    repos_root: Path,
+    required: tuple[str, ...] | list[str] | None = None,
+) -> dict[str, Any]:
+    pins = collect_repo_pins(index)
+    wanted = list(required or CORE_REPOS)
+    result: dict[str, Any] = {}
+    blockers: list[dict[str, Any]] = []
+    for name in wanted:
+        pin = pins.get(name)
+        if not pin:
+            result[name] = {"pin": None, "path": str(repos_root / name), "before": None, "status": "UNPINNED"}
+            blockers.append(
+                SyncError(
+                    "BLOCKED_REPO_UNPINNED",
+                    f"{name} has no index pin",
+                    stage="repo_gate",
+                    target=name,
+                ).as_dict()
+            )
+            continue
+        path = repos_root / name
+        item: dict[str, Any] = {"pin": pin, "path": str(path), "before": None, "status": "missing"}
+        if (path / ".git").exists():
+            proc = subprocess.run(
+                ["git", "-C", str(path), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            head = proc.stdout.strip() if proc.returncode == 0 else None
+            item["before"] = head
+            if head and (head.startswith(pin) or pin.startswith(head)):
+                item["status"] = "OK"
+            else:
+                item["status"] = "STALE"
+        if item["status"] != "OK":
+            blockers.append(
+                SyncError(
+                    "BLOCKED_STALE_REPO",
+                    f"{name} not aligned to pin",
+                    stage="repo_gate",
+                    target=name,
+                    expected=pin,
+                    actual=item["before"],
+                ).as_dict()
+            )
+        result[name] = item
+    return {"pins": pins, "repos": result, "blockers": blockers}
+
+
+def _transient(detail: str) -> bool:
+    text = str(detail or "").lower()
+    return any(
+        token in text
+        for token in ("timeout", "timed out", "connection", "temporarily", "429", "502", "503", "504", "reset by peer")
+    )
+
+
+def _multica_base(bin_path: str, workspace_id: str) -> list[str]:
+    return [bin_path, "--workspace-id", workspace_id, "agent"]
+
+
+def multica_get(bin_path: str, workspace_id: str, agent_id: str, timeout: float, retries: int) -> dict[str, Any]:
+    def call() -> dict[str, Any]:
+        result = subprocess.run(
+            [*_multica_base(bin_path, workspace_id), "get", agent_id, "--output", "json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip()[:300]
+            raise SyncError(
+                "FAILED_PLATFORM_GET",
+                detail,
+                stage="platform_read",
+                target=agent_id,
+                retryable=_transient(detail),
+            )
+        payload = json.loads(result.stdout)
+        agent = payload.get("agent", payload) if isinstance(payload, dict) else payload
+        if not isinstance(agent, dict):
+            raise SyncError("FAILED_PLATFORM_GET", "agent payload invalid", stage="platform_read")
+        return agent
+
+    agent = _retry(call, retries, f"multica get {agent_id}")
+    if str(agent.get("id") or "") != agent_id:
+        raise SyncError(
+            "BLOCKED_CONTEXT_MISMATCH",
+            "multica returned different agent id",
+            stage="platform_read",
+            expected=agent_id,
+            actual=agent.get("id"),
+        )
+    return agent
+
+
+def multica_update(
+    bin_path: str,
+    workspace_id: str,
+    agent_id: str,
+    instructions: str,
+    timeout: float,
+    retries: int,
+) -> None:
+    def call() -> None:
+        result = subprocess.run(
+            [
+                *_multica_base(bin_path, workspace_id),
+                "update",
+                agent_id,
+                "--instructions",
+                instructions,
+                "--output",
+                "json",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip()[:300]
+            raise SyncError(
+                "FAILED_PLATFORM_UPDATE",
+                detail,
+                stage="platform_write",
+                target=agent_id,
+                retryable=_transient(detail),
+            )
+
+    _retry(call, retries, f"multica update {agent_id}")
+
+
+def agent_instructions(agent: dict[str, Any]) -> str:
+    return str(agent.get("instructions") or agent.get("instruction") or "")
+
+
+def _receipt_root(args: argparse.Namespace) -> Path:
+    return Path(
+        args.receipt_dir
+        or os.environ.get("ARK_RECEIPT_DIR")
+        or (Path.home() / ".ark" / "receipts")
+    ).expanduser()
+
+
+def _backup_root(args: argparse.Namespace) -> Path:
+    return Path(
+        args.backup_dir
+        or os.environ.get("ARK_AGENT_BACKUP_DIR")
+        or (Path.home() / ".ark" / "agent-backups")
+    ).expanduser()
+
+
+def write_receipt(args: argparse.Namespace, context: dict[str, Any], receipt: dict[str, Any]) -> Path:
+    root = _receipt_root(args)
+    ident = context.get("agent_id") or context.get("session_id") or "local"
+    folder = root / str(context.get("workspace_id") or "local") / str(ident)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = folder / f"{stamp}-{os.getpid()}.json"
+    util.atomic_write_json(path, receipt, 0o600)
+    util.atomic_write_json(folder / "latest.json", receipt, 0o600)
+    return path
+
+
+def _service_status(index: dict[str, Any]) -> dict[str, Any]:
+    services = index.get("services")
+    if isinstance(services, dict):
+        return services
+    if isinstance(services, list):
+        return {str(item.get("id") or i): item for i, item in enumerate(services)}
+    return {}
+
+
+def sync_platform(args: argparse.Namespace) -> int:
+    env = dict(os.environ)
+    if args.workspace_id:
+        env["ARK_WORKSPACE_ID"] = args.workspace_id
+    if args.agent_id:
+        env["ARK_AGENT_ID"] = args.agent_id
+    if args.run_id:
+        env["ARK_RUN_ID"] = args.run_id
+    context = context_mod.detect(explicit="platform", env=env)
+    workspace_id = str(context["workspace_id"])
+    agent_id = str(context["agent_id"])
+
+    index_uri = str(args.index_uri or os.environ.get("ARK_INDEX_URI") or DEFAULT_INDEX)
+    index = load_index(index_uri, args.timeout)
+    sync = index.get("agent_instruction_sync") or {}
+    if not isinstance(sync, dict) or sync.get("schema") != "ark.agent-instruction-sync.v1":
+        raise SyncError("BLOCKED_SYNC_PROTOCOL", "agent_instruction_sync missing", stage="preflight")
+    status = str(sync.get("status") or "")
+    if args.apply and status != "available":
+        raise SyncError(
+            "BLOCKED_SYNC_PLANNED",
+            f"agent_instruction_sync.status={status}; apply requires available",
+            stage="preflight",
+        )
+    if args.apply and sync.get("enforce") is not True:
+        raise SyncError(
+            "BLOCKED_SYNC_NOT_ENFORCED",
+            "agent_instruction_sync.enforce is not true; apply refused",
+            stage="preflight",
+        )
+
+    layers = load_layers(index_uri, sync, args.timeout, args.retries)
+    agent = multica_get(args.multica_bin, workspace_id, agent_id, args.timeout, args.retries)
+    current = agent_instructions(agent)
+    before_sha = sha256_text(current)
+    rendered, meta = render_instructions(
+        current,
+        version=str(index.get("version") or ""),
+        l2=layers["l2"],
+        l3=layers["l3"],
+        l2_sha256=layers["l2_sha256"],
+        l3_sha256=layers["l3_sha256"],
+        overlays=layers["overlays"],
+        allow_repair=args.allow_repair,
+    )
+    after_sha = sha256_text(rendered)
+
+    gate = {"repos": {}, "blockers": []}
+    if not args.skip_repos:
+        required = tuple(
+            item.strip()
+            for item in str(getattr(args, "required_repos", "") or "ark-kb,ark-node,lstest,burner").split(",")
+            if item.strip()
+        )
+        gate = repo_gate(index, Path(args.repos_root).expanduser().resolve(), required)
+
+    blockers = list(gate["blockers"])
+    receipt = {
+        "schema": SCHEMA_RECEIPT,
+        "context_kind": context["context_kind"],
+        "workspace_id": workspace_id,
+        "agent_id": agent_id,
+        "run_id": context.get("run_id"),
+        "index_version": index.get("version"),
+        "ruleset": str(index.get("version") or ""),
+        "base_layers": {
+            "version": layers["version"],
+            "l2_sha256": layers["l2_sha256"],
+            "l3_sha256": layers["l3_sha256"],
+        },
+        "overlays": {name: digest for name, (_text, digest) in layers["overlays"].items()},
+        "instructions_before_sha256": before_sha,
+        "instructions_after_sha256": after_sha,
+        "tier1_sha256": meta["tier1_sha256"],
+        "tier1_preserved": meta["tier1_preserved"],
+        "repos": gate["repos"],
+        "services": _service_status(index),
+        "attempts": 1,
+        "status": "CHECK",
+        "blockers": blockers,
+        "updated_at": util.now_display(),
+    }
+
+    if before_sha == after_sha:
+        receipt["status"] = "PASS"
+        util.emit({"ok": True, "skip": True, "reason": "already up to date", "receipt": receipt})
+        return util.EXIT_OK
+
+    if blockers:
+        receipt["status"] = "BLOCKED"
+        if args.apply:
+            path = write_receipt(args, context, receipt)
+            util.emit({"ok": False, "mode": "apply", "receipt_path": str(path), **receipt})
+            return util.EXIT_FAIL
+        util.emit({"ok": False, "mode": "check", **receipt})
+        return util.EXIT_FAIL
+
+    if not args.apply:
+        util.emit(
+            {
+                "ok": True,
+                "mode": "check",
+                "dry_run": True,
+                "changed": True,
+                "index_version": index.get("version"),
+                "agent_id": agent_id,
+                "before_sha256": before_sha,
+                "after_sha256": after_sha,
+                "repos": gate["repos"],
+            }
+        )
+        return util.EXIT_OK
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_path = _backup_root(args) / workspace_id / agent_id / f"{stamp}-{os.getpid()}-before.md"
+    util.atomic_write(backup_path, current, 0o600)
+
+    attempts = 0
+    baseline = current
+    target = rendered
+    for attempts in range(1, args.retries + 1):
+        live = agent_instructions(multica_get(args.multica_bin, workspace_id, agent_id, args.timeout, 1))
+        if live != baseline:
+            baseline = live
+            target, meta = render_instructions(
+                live,
+                version=str(index.get("version") or ""),
+                l2=layers["l2"],
+                l3=layers["l3"],
+                l2_sha256=layers["l2_sha256"],
+                l3_sha256=layers["l3_sha256"],
+                overlays=layers["overlays"],
+                allow_repair=args.allow_repair,
+            )
+        multica_update(args.multica_bin, workspace_id, agent_id, target, args.timeout, 1)
+        readback = agent_instructions(multica_get(args.multica_bin, workspace_id, agent_id, args.timeout, 1))
+        if readback == target:
+            break
+        if attempts < args.retries:
+            time.sleep(min(5.0, 1.0 * attempts))
+    else:
+        multica_update(args.multica_bin, workspace_id, agent_id, current, args.timeout, 1)
+        raise SyncError(
+            "READBACK_MISMATCH",
+            "instructions readback differs after update; rolled back",
+            stage="readback",
+            expected=sha256_text(target),
+            actual=sha256_text(readback if 'readback' in locals() else ""),
+        )
+
+    receipt.update(
+        {
+            "status": "PASS",
+            "attempts": attempts,
+            "instructions_before_sha256": sha256_text(current),
+            "instructions_after_sha256": sha256_text(readback),
+            "backup_path": str(backup_path),
+        }
+    )
+    path = write_receipt(args, context, receipt)
+    util.emit({"ok": True, "mode": "apply", "receipt_path": str(path), **receipt})
+    return util.EXIT_OK
+
+
+def sync_local(args: argparse.Namespace) -> int:
+    if not args.agent_dir:
+        raise SyncError("BLOCKED_CONTEXT_MISSING", "--agent-dir required for local mode", stage="preflight")
+    index_uri = str(args.index_uri or os.environ.get("ARK_INDEX_URI") or DEFAULT_INDEX)
+    index = load_index(index_uri, args.timeout)
+    sync = index.get("agent_instruction_sync") or {}
+    if args.apply and str(sync.get("status") or "") != "available":
+        raise SyncError(
+            "BLOCKED_SYNC_PLANNED",
+            f"agent_instruction_sync.status={sync.get('status')}; apply requires available",
+            stage="preflight",
+        )
+    if args.apply and sync.get("enforce") is not True:
+        raise SyncError(
+            "BLOCKED_SYNC_NOT_ENFORCED",
+            "agent_instruction_sync.enforce is not true; apply refused",
+            stage="preflight",
+        )
+    gate = {"repos": {}, "blockers": []}
+    if not args.skip_repos:
+        required = tuple(
+            item.strip()
+            for item in str(getattr(args, "required_repos", "") or "ark-kb,ark-node,lstest,burner").split(",")
+            if item.strip()
+        )
+        gate = repo_gate(index, Path(args.repos_root).expanduser().resolve(), required)
+    if gate["blockers"] and args.apply:
+        util.emit({"ok": False, "mode": "local", "status": "BLOCKED", "repos": gate["repos"], "blockers": gate["blockers"]})
+        return util.EXIT_FAIL
+
+    ns = argparse.Namespace(
+        index_uri=index_uri,
+        agent_dir=args.agent_dir,
+        node=args.node,
+        platform=args.local_platform or identity.detect_platform(),
+        session_name=None,
+        session_id=args.session_id,
+        session_created_at=None,
+        runtime=args.runtime,
+        timeout=args.timeout,
+        dry_run=not args.apply,
+        json=True,
+    )
+    code = bootstrap.run(ns)
+    if code == util.EXIT_OK and args.apply and not args.skip_receipt:
+        receipt_path = Path(args.agent_dir).expanduser().resolve() / "sync-receipt.json"
+        if receipt_path.is_file():
+            receipt = util.read_json(receipt_path)
+            if isinstance(receipt, dict):
+                receipt["repos"] = gate["repos"]
+                receipt["status"] = "PASS"
+                receipt["blockers"] = []
+                util.atomic_write_json(receipt_path, receipt, 0o600)
+    return code
+
+
+def run(args: argparse.Namespace) -> int:
+    try:
+        if args.mode == "platform":
+            return sync_platform(args)
+        return sync_local(args)
+    except (SyncError, context_mod.ContextError, bootstrap.BootstrapError) as exc:
+        if isinstance(exc, SyncError):
+            payload = {"ok": False, **exc.as_dict()}
+        else:
+            payload = {"ok": False, "code": getattr(exc, "code", "FAILED"), "detail": str(exc)}
+        util.emit(payload)
+        return util.EXIT_FAIL

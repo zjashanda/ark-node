@@ -1,0 +1,273 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from ark_node import agent_sync, context as context_mod  # noqa: E402
+
+
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def sha(text: str) -> str:
+    return agent_sync.sha256_text(text)
+
+
+def make_layers(root: Path, version: str = "2.9.1", collide: bool = False) -> Path:
+    l2 = "# L2\n\nrule two\n"
+    l3 = "# L3\n\nrule three\n"
+    write(root / "layers" / "l2.md", l2)
+    write(root / "layers" / "l3.md", l3)
+    exec_text = "# overlay exec\n"
+    write(root / "layers" / "exec.md", exec_text)
+    manifest = {
+        "schema": "ark.noahsark-agent-layers.v1",
+        "version": "v1.0.0",
+        "layers": {
+            "l2": {"uri": "l2.md", "sha256": sha(l2), "bytes": len(l2.encode())},
+            "l3": {"uri": "l3.md", "sha256": sha(l3), "bytes": len(l3.encode())},
+        },
+        "overlays": {"exec": {"uri": "exec.md", "sha256": sha(exec_text), "bytes": len(exec_text.encode())}},
+    }
+    write(root / "layers" / "manifest.json", json.dumps(manifest))
+    index = {
+        "schema": "ark.noahsark-index.v2",
+        "version": version,
+        "git": {"repo": "zjashanda/ark-node", "commit": "deadbeef"},
+        "agent_instruction_sync": {
+            "schema": "ark.agent-instruction-sync.v1",
+            "status": "available",
+            "enforce": True,
+            "manifest_uri": "layers/manifest.json",
+        },
+        "items": [],
+    }
+    write(root / "index.json", json.dumps(index))
+    write(root / "index.md", "# index\n")
+    return root / "index.json"
+
+
+CURRENT = """<!-- TIER1:BEGIN -->
+我是 pvm1005 的锦衣卫。
+<!-- TIER1:END -->
+
+<!-- ARK_RULES:BEGIN -->
+<!-- ruleset 2.9.0 domains=generic l2=old l3=old -->
+<!-- L2_BASE:BEGIN -->
+old l2
+<!-- L2_BASE:END -->
+<!-- L3_SYSTEM:BEGIN -->
+old l3
+<!-- L3_SYSTEM:END -->
+<!-- ARK_RULES:END -->
+"""
+
+
+class ContextTest(unittest.TestCase):
+    def test_explicit_platform(self) -> None:
+        ctx = context_mod.detect(
+            explicit="platform",
+            env={"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"},
+        )
+        self.assertEqual(ctx["context_kind"], "platform_agent")
+        self.assertEqual(ctx["workspace_id"], "ws")
+
+    def test_local(self) -> None:
+        ctx = context_mod.detect(explicit="local", env={"ARK_SESSION_ID": "s1"})
+        self.assertEqual(ctx["context_kind"], "local_session")
+
+    def test_platform_missing_agent(self) -> None:
+        with self.assertRaises(context_mod.ContextError) as caught:
+            context_mod.detect(explicit="platform", env={"ARK_WORKSPACE_ID": "ws"})
+        self.assertEqual(caught.exception.code, "BLOCKED_CONTEXT_MISSING")
+
+    def test_both_signals_ambiguous(self) -> None:
+        with self.assertRaises(context_mod.ContextError) as caught:
+            context_mod.detect(
+                env={"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag", "ARK_SESSION_ID": "s1"}
+            )
+        self.assertEqual(caught.exception.code, "BLOCKED_CONTEXT_AMBIGUOUS")
+
+    def test_local_with_workspace_ambiguous(self) -> None:
+        with self.assertRaises(context_mod.ContextError) as caught:
+            context_mod.detect(
+                explicit="local",
+                env={"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag", "ARK_SESSION_ID": "s1"},
+            )
+        self.assertEqual(caught.exception.code, "BLOCKED_CONTEXT_AMBIGUOUS")
+
+    def test_no_signal_ambiguous(self) -> None:
+        with self.assertRaises(context_mod.ContextError) as caught:
+            context_mod.detect(env={})
+        self.assertEqual(caught.exception.code, "BLOCKED_CONTEXT_AMBIGUOUS")
+
+
+class RenderTest(unittest.TestCase):
+    def render(self, version: str = "2.9.1", allow_repair: bool = False) -> tuple[str, dict]:
+        return agent_sync.render_instructions(
+            CURRENT,
+            version=version,
+            l2="# L2 new\n",
+            l3="# L3 new\n",
+            l2_sha256="a" * 64,
+            l3_sha256="b" * 64,
+            overlays={"exec": ("# overlay exec\n", "c" * 64)},
+            allow_repair=allow_repair,
+        )
+
+    def test_tier1_preserved_and_rules_replaced(self) -> None:
+        rendered, meta = self.render()
+        self.assertIn("我是 pvm1005 的锦衣卫。", rendered)
+        self.assertIn("ruleset 2.9.1", rendered)
+        self.assertIn("L2 new", rendered)
+        self.assertIn("OVERLAY_EXEC", rendered)
+        self.assertNotIn("old l2", rendered)
+        self.assertTrue(meta["tier1_preserved"])
+
+    def test_missing_tier1_rejected(self) -> None:
+        with self.assertRaises(agent_sync.SyncError) as caught:
+            agent_sync.render_instructions(
+                "no markers",
+                version="2.9.1",
+                l2="l2",
+                l3="l3",
+                l2_sha256="a" * 64,
+                l3_sha256="b" * 64,
+            )
+        self.assertEqual(caught.exception.code, "UNSUPPORTED_AGENT_TEMPLATE")
+
+    def test_same_version_collision(self) -> None:
+        with self.assertRaises(agent_sync.SyncError) as caught:
+            self.render(version="2.9.0")
+        self.assertEqual(caught.exception.code, "VERSION_COLLISION")
+
+    def test_allow_repair(self) -> None:
+        rendered, _ = self.render(version="2.9.0", allow_repair=True)
+        self.assertIn("ruleset 2.9.0", rendered)
+
+
+class RepoGateTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.repos = self.root / "repos"
+        self.repos.mkdir()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def make_repo(self, name: str) -> str:
+        path = self.repos / name
+        path.mkdir()
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+        subprocess.run(
+            ["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "init", "-q"],
+            check=True,
+        )
+        return subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    def test_repo_ok_and_stale(self) -> None:
+        head = self.make_repo("ark-kb")
+        index = {"items": [{"id": "git.ark-kb", "kind": "git", "source_commit": head}]}
+        gate = agent_sync.repo_gate(index, self.repos, required=["ark-kb"])
+        self.assertEqual(gate["repos"]["ark-kb"]["status"], "OK")
+        self.assertEqual(gate["blockers"], [])
+
+        index["items"][0]["commit"] = "0" * 40
+        gate = agent_sync.repo_gate(index, self.repos, required=["ark-kb"])
+        self.assertEqual(gate["repos"]["ark-kb"]["status"], "STALE")
+        self.assertEqual(gate["blockers"][0]["code"], "BLOCKED_STALE_REPO")
+
+    def test_repo_missing(self) -> None:
+        index = {"items": [{"id": "git.ark-kb", "kind": "git", "commit": "a" * 40}]}
+        gate = agent_sync.repo_gate(index, self.repos, required=["ark-kb"])
+        self.assertEqual(gate["repos"]["ark-kb"]["status"], "missing")
+
+
+class PlatformSyncTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.index = make_layers(self.root)
+        self.receipts = self.root / "receipts"
+        self.backups = self.root / "backups"
+        self.state = {"instructions": CURRENT}
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def args(self, apply: bool = True) -> object:
+        return mock.Mock(
+            mode="platform",
+            apply=apply,
+            workspace_id="ws",
+            agent_id="ag",
+            run_id=None,
+            index_uri=str(self.index),
+            agent_dir=None,
+            repos_root=str(self.root / "repos"),
+            skip_repos=True,
+            receipt_dir=str(self.receipts),
+            backup_dir=str(self.backups),
+            multica_bin="multica",
+            timeout=5.0,
+            retries=2,
+            allow_repair=False,
+        )
+
+    def fake_get(self, *_args, **_kwargs) -> dict:
+        return {"id": "ag", "name": "test", "instructions": self.state["instructions"]}
+
+    def fake_update(self, _bin, _ws, _agent, text, *_args, **_kwargs) -> None:
+        self.state["instructions"] = text
+
+    def test_check_does_not_write(self) -> None:
+        with mock.patch.dict(os.environ, {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"}, clear=False):
+            update = mock.Mock(side_effect=self.fake_update)
+            with mock.patch.object(agent_sync, "multica_get", self.fake_get):
+                with mock.patch.object(agent_sync, "multica_update", update):
+                    code = agent_sync.sync_platform(self.args(apply=False))
+        self.assertEqual(code, 0)
+        self.assertFalse(update.called)
+        self.assertIn("2.9.0", self.state["instructions"])
+
+    def test_apply_preserves_tier1(self) -> None:
+        with mock.patch.dict(os.environ, {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"}, clear=False):
+            with mock.patch.object(agent_sync, "multica_get", self.fake_get):
+                with mock.patch.object(agent_sync, "multica_update", self.fake_update):
+                    code = agent_sync.sync_platform(self.args(apply=True))
+        self.assertEqual(code, 0)
+        self.assertIn("我是 pvm1005 的锦衣卫。", self.state["instructions"])
+        self.assertIn("ruleset 2.9.1", self.state["instructions"])
+        self.assertTrue(any(self.receipts.rglob("*.json")))
+
+    def test_planned_status_blocks_apply(self) -> None:
+        index = json.loads(self.index.read_text(encoding="utf-8"))
+        index["agent_instruction_sync"]["status"] = "planned"
+        self.index.write_text(json.dumps(index), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"}, clear=False):
+            with self.assertRaises(agent_sync.SyncError) as caught:
+                agent_sync.sync_platform(self.args(apply=True))
+        self.assertEqual(caught.exception.code, "BLOCKED_SYNC_PLANNED")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -228,6 +228,23 @@ def commit_push(note: str, version: str) -> str:
             print(f"  pushed {commit} via {alias}")
             return commit
         last_error = (res.stderr or res.stdout).strip()[:200]
+
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        import base64
+        pair = base64.b64encode(f"x-access-token:{token}".encode("ascii")).decode("ascii")
+        res = subprocess.run(
+            [
+                "git", "-C", str(ROOT), "-c", "credential.helper=",
+                "-c", f"http.extraHeader=Authorization: Basic {pair}",
+                "push", "origin", "main:main",
+            ],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if res.returncode == 0:
+            print(f"  pushed {commit} via https")
+            return commit
+        last_error = (res.stderr or res.stdout).strip()[:200]
     raise RuntimeError(f"推送失败：{last_error}")
 
 

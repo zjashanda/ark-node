@@ -36,11 +36,15 @@ def write_index(root: Path, manifest_name: str = "manifest.json") -> Path:
     return path
 
 
-def write_manifest(root: Path, l2: str, l3: str) -> None:
+def write_manifest(root: Path, l2: str, l3: str, overlays: dict[str, str] | None = None) -> None:
     manifest = {
         "version": "layers-1",
         "layers": {"l2": write_layer(root, "l2.md", l2), "l3": write_layer(root, "l3.md", l3)},
     }
+    if overlays:
+        manifest["overlays"] = {
+            name: write_layer(root, f"{name}.md", text) for name, text in overlays.items()
+        }
     (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
@@ -166,6 +170,48 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(bootstrap.run(args(index, agent_dir)), 0)
             after = l1_block((agent_dir / "agent.md").read_text(encoding="utf-8"))
             self.assertEqual(before.encode("utf-8"), after.encode("utf-8"))
+
+    def test_overlay_written_and_removed_without_touching_l1(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            agent_dir = root / ".noahsark" / "jinyiwei"
+            write_manifest(root, "L2 first", "L3 first", {"exec": "EXEC OVERLAY"})
+            index = write_index(root)
+            self.assertEqual(bootstrap.run(args(index, agent_dir)), 0)
+            first = (agent_dir / "agent.md").read_text(encoding="utf-8")
+            self.assertIn("OVERLAY_EXEC:BEGIN", first)
+            self.assertIn("EXEC OVERLAY", first)
+
+            accumulated = first.replace(
+                "<!-- L1_ROLE:END -->", "local note\n<!-- L1_ROLE:END -->"
+            )
+            (agent_dir / "agent.md").write_text(accumulated, encoding="utf-8")
+            write_manifest(root, "L2 second", "L3 second")
+            self.assertEqual(bootstrap.run(args(index, agent_dir)), 0)
+            second = (agent_dir / "agent.md").read_text(encoding="utf-8")
+            self.assertNotIn("OVERLAY_EXEC", second)
+            self.assertIn("local note", second)
+            self.assertIn("L2 second", second)
+
+    def test_legacy_document_without_l1_marker_is_migrated(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            agent_dir = root / ".noahsark" / "jinyiwei"
+            agent_dir.mkdir(parents=True)
+            legacy = (
+                "legacy role text\n\n"
+                "<!-- L2_BASE:BEGIN -->\nold l2\n<!-- L2_BASE:END -->\n"
+                "<!-- L3_SYSTEM:BEGIN -->\nold l3\n<!-- L3_SYSTEM:END -->\n"
+            )
+            (agent_dir / "agent.md").write_text(legacy, encoding="utf-8")
+            write_manifest(root, "L2 new", "L3 new")
+            index = write_index(root)
+            self.assertEqual(bootstrap.run(args(index, agent_dir)), 0)
+            migrated = (agent_dir / "agent.md").read_text(encoding="utf-8")
+            self.assertIn("legacy role text", migrated)
+            self.assertEqual(migrated.count("L2_BASE:BEGIN"), 1)
+            self.assertNotIn("old l2", migrated)
+            self.assertIn("L2 new", migrated)
 
     def test_sha_mismatch_does_not_replace_existing_agent(self):
         with tempfile.TemporaryDirectory() as raw:
