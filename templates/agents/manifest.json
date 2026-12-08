@@ -1,61 +1,61 @@
 {
- "schema": "ark.agent-template.manifest.v1",
- "name": "noahsark-agent-template",
- "version": "1.8.5",
- "channel": "immutable",
- "source_version": "1.8.5",
- "published_at": "2026-12-08 17:08:41",
- "template_schema": "ark.agent-template.v1",
- "git": {
-  "repo": "zjashanda/ark-node",
-  "commit": "pending",
-  "path": "templates/agents",
-  "dirty": false,
-  "tracked": true
- },
- "oss": {
-  "bucket": "listenai-test-internal",
-  "prefix": "noahsark/agent-template",
-  "visibility": "public-read"
- },
- "compatible": {
-  "profile": "agent-profile.v1",
-  "template": "ark.agent-template.v1",
-  "ark_node": ">=0.1.0"
- },
- "files": [
-  {
-   "path": "noahsark-agent-template.md",
-   "object": "noahsark/agent-template/v1.8.5/noahsark-agent-template.md",
-   "role": "template",
-   "sha256": "19e11c9cc5a44b91a2845e96d6b2e28496218b785e4dd04e1f24551bdb2af081",
-   "bytes": 85712
+  "schema": "ark.agent-template.manifest.v1",
+  "name": "noahsark-agent-template",
+  "version": "1.8.6",
+  "channel": "immutable",
+  "source_version": "1.8.6",
+  "published_at": "2026-12-08 17:21:42",
+  "template_schema": "ark.agent-template.v1",
+  "git": {
+    "repo": "zjashanda/ark-node",
+    "commit": "4bb77d66f37f11a7a3cabb5e4ca03b63a103d740",
+    "path": "templates/agents",
+    "dirty": false,
+    "tracked": true
   },
-  {
-   "path": "agent-profile.v1.json",
-   "object": "noahsark/agent-template/v1.8.5/agent-profile.v1.json",
-   "role": "profile",
-   "sha256": "a4696fcd4d4fe913d030407793c147b31b038eacae4c68992b33dd1ddf722db7",
-   "bytes": 43869
+  "oss": {
+    "bucket": "listenai-test-internal",
+    "prefix": "noahsark/agent-template",
+    "visibility": "public-read"
   },
-  {
-   "path": "verify-template.py",
-   "object": "noahsark/agent-template/v1.8.5/verify-template.py",
-   "role": "verifier",
-   "sha256": "3a23d17c4199f9d58fe38d37447eefb21e537cad52caf2b6849d0b48835fe70a",
-   "bytes": 56894
+  "compatible": {
+    "profile": "agent-profile.v1",
+    "template": "ark.agent-template.v1",
+    "ark_node": ">=0.1.0"
   },
-  {
-   "path": "run-state.v1.json",
-   "object": "noahsark/agent-template/v1.8.5/run-state.v1.json",
-   "role": "schema",
-   "sha256": "b6b0220154f1b19aca00d25abd887239338ae2832ece56b6f5dda6d5ae94d623",
-   "bytes": 10348
-  }
- ],
- "checks": {
-  "secret_scan": "pass",
-  "time_lint": "pass"
- },
- "notes": "对象路径不可变；latest 是稳定别名，内容与 v1.8.1 完全一致。校验下载内容用同目录 verify-template.py。"
+  "files": [
+    {
+      "path": "noahsark-agent-template.md",
+      "object": "noahsark/agent-template/v1.8.6/noahsark-agent-template.md",
+      "role": "template",
+      "sha256": "19e11c9cc5a44b91a2845e96d6b2e28496218b785e4dd04e1f24551bdb2af081",
+      "bytes": 85712
+    },
+    {
+      "path": "agent-profile.v1.json",
+      "object": "noahsark/agent-template/v1.8.6/agent-profile.v1.json",
+      "role": "profile",
+      "sha256": "ef77fa8b9a218d1cf08bff6926bf8d6a85dedda68cf1ef0e7a364b2c8778a9a7",
+      "bytes": 42333
+    },
+    {
+      "path": "verify-template.py",
+      "object": "noahsark/agent-template/v1.8.6/verify-template.py",
+      "role": "verifier",
+      "sha256": "2cc3c8ccba70617acffed20c56c57320822bfa9aab0beb5a8cf870665e70755f",
+      "bytes": 55500
+    },
+    {
+      "path": "run-state.v1.json",
+      "object": "noahsark/agent-template/v1.8.6/run-state.v1.json",
+      "role": "schema",
+      "sha256": "d9633c2277fc5017f925166867a98e0e903d67a44146355202ad7bdca43eaa07",
+      "bytes": 9950
+    }
+  ],
+  "checks": {
+    "secret_scan": "pass",
+    "time_lint": "pass"
+  },
+  "notes": "对象路径不可变；latest 是稳定别名，内容与 v1.8.6 完全一致。校验下载内容用同目录 verify-template.py。"
 }
