@@ -94,7 +94,16 @@ def managed(agent: dict[str, Any]) -> bool:
 
 def legacy_section_present(agent: dict[str, Any]) -> bool:
     text = str(agent.get("instructions") or "")
-    return "## 自更新" in text and "agent-rules.json" in text
+    if "TIER1:BEGIN" in text:
+        begin = text.find("<!-- TIER1:BEGIN -->")
+        end = text.find("<!-- TIER1:END -->")
+        shell = text[begin:end] if begin != -1 and end > begin else text
+    else:
+        begin = text.find("<!-- ARK_RULES:BEGIN -->")
+        end = text.find("<!-- ARK_RULES:END -->")
+        shell = (text[:begin] + text[end + len("<!-- ARK_RULES:END -->"):]
+                 if begin != -1 and end != -1 else text)
+    return "## 自更新" in shell and "agent-rules.json" in shell
 
 
 def ruleset(agent: dict[str, Any]) -> str:
@@ -343,10 +352,12 @@ def main(argv: list[str] | None = None) -> int:
                         entry["verify"] = {
                             "ok": verify.get("ok"),
                             "changed": verify.get("changed"),
+                            "skip": verify.get("skip"),
                             "code": verify.get("code"),
                             "detail": verify.get("detail"),
                         }
-                        if verify.get("ok") is not True or verify.get("changed") is not False:
+                        unchanged = verify.get("changed") is False or verify.get("skip") is True
+                        if verify.get("ok") is not True or not unchanged:
                             entry["status"] = "VERIFY_FAILED"
                 version = str(entry.get("check", {}).get("index_version") or "")
                 description = update_description(
