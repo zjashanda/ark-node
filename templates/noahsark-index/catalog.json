@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.9.1",
+  "version": "2.9.2",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
@@ -53,7 +53,7 @@
     "schema": "ark.agent-instruction-sync.v1",
     "status": "available",
     "protocol_version": "v3-contract-1.1",
-    "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.1/manifest.json",
+    "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.2/manifest.json",
     "enforce": true,
     "preserve_markers": [
       "L1_ROLE",

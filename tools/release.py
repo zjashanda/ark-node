@@ -379,56 +379,79 @@ def publish_layers() -> None:
     print(f"  agent-layers {layer_version} 已发布并回读校验")
 
 
-def refresh_agents(version: str, nodehub: str, previous: str) -> None:
-    runner = Path(nodehub) / "scripts" / "debug" / "ssh-run.py"
-    if not runner.is_file():
-        raise RuntimeError(f"找不到 {runner}")
+def verify_agent_layers(version: str) -> None:
+    """Fail the release unless the online L2/L3 package and index pointer agree."""
+    catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
+    sync = catalog.get("agent_instruction_sync") or {}
+    manifest_uri = str(sync.get("manifest_uri") or "")
+    match = re.search(r"/agent-layers/generic/(v[0-9]+\.[0-9]+\.[0-9]+)/manifest\.json$", manifest_uri)
+    if not match:
+        raise RuntimeError("catalog agent_instruction_sync.manifest_uri 不是 generic 版本包")
+    layer_version = match.group(1)
+    manifest = json.loads(http_get(manifest_uri).decode("utf-8"))
+    if manifest.get("schema") != "ark.noahsark-agent-layers.v1":
+        raise RuntimeError("agent-layers manifest schema 不符")
+    if manifest.get("version") != layer_version:
+        raise RuntimeError(f"agent-layers manifest version {manifest.get('version')} != {layer_version}")
+    base = manifest_uri.rsplit("/", 1)[0]
+    for name in ("l2", "l3"):
+        spec = (manifest.get("layers") or {}).get(name) or {}
+        data = http_get(f"{base}/{spec.get('uri')}")
+        actual = hashlib.sha256(data).hexdigest()
+        if len(data) != spec.get("bytes") or actual != spec.get("sha256"):
+            raise RuntimeError(f"agent-layers {name} bytes/sha256 不符")
+        print(f"  agent-layers {layer_version} {name} bytes={len(data)} sha256={actual[:12]} ok")
+    index = json.loads(http_get(f"{PUBLIC}/index.json").decode("utf-8"))
+    if index.get("version") != version:
+        raise RuntimeError(f"OSS index version {index.get('version')} != {version}")
+    if str((index.get("agent_instruction_sync") or {}).get("manifest_uri") or "") != manifest_uri:
+        raise RuntimeError("index.json agent_instruction_sync.manifest_uri 与 catalog 不一致")
+    try:
+        legacy = json.loads(http_get(f"{PUBLIC}/agent-rules.json").decode("utf-8"))
+    except Exception:  # noqa: BLE001 - legacy tombstone is checked separately
+        print("  agent-rules.json 读取失败（不影响新链路）")
+    else:
+        if legacy.get("status") == "deprecated":
+            print("  agent-rules.json 已标记 deprecated")
+        else:
+            print("  WARN agent-rules.json 仍非 deprecated，完成智能体迁移后应收口")
 
-    script = f'''import json, subprocess
-WS = "66f56c0f-69cd-43ef-b7c6-c582889dd600"
-M = "/usr/local/bin/multica"
-PREV, NEW = {previous!r}, {version!r}
-REPL = [
-    ("index `" + PREV + "`", "index `" + NEW + "`"),
-    ("index " + PREV, "index " + NEW),
-]
-listing = json.loads(subprocess.run([M, "--workspace-id", WS, "agent", "list", "--output", "json"],
-                                    capture_output=True, text=True, encoding="utf-8", errors="replace").stdout)
-agents = listing if isinstance(listing, list) else listing.get("agents", listing.get("items", []))
-changed = 0
-for item in agents:
-    detail = json.loads(subprocess.run([M, "--workspace-id", WS, "agent", "get", item["id"], "--output", "json"],
-                                       capture_output=True, text=True, encoding="utf-8", errors="replace").stdout)
-    agent = detail.get("agent", detail)
-    ins = agent.get("instructions") or ""
-    new = ins
-    for old, rep in REPL:
-        new = new.replace(old, rep)
-    if new == ins:
-        continue
-    subprocess.run([M, "--workspace-id", WS, "agent", "update", item["id"], "--instructions", new, "--output", "json"],
-                   capture_output=True)
-    changed += 1
-    print("  updated " + str(item.get("name")))
-print("AGENTS_CHANGED=" + str(changed))
-'''
-    local = STAGING / "_bump_agents.py"
-    local.write_text(script, encoding="utf-8", newline="\n")
-    remote = "/tmp/_release_agents.py"
-    sftp = Path(nodehub) / "scripts" / "debug" / "sftp-put.py"
-    up = subprocess.run([sys.executable, str(sftp), "bszt14", str(local), remote],
-                        capture_output=True, text=True, encoding="utf-8", errors="replace")
-    local.unlink(missing_ok=True)
-    if up.returncode != 0:
-        raise RuntimeError(f"上传刷新脚本失败：{(up.stderr or up.stdout)[:200]}")
-    run = subprocess.run([sys.executable, str(runner), "bszt14", f"python3 {remote}"],
-                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
-    out = (run.stdout or "") + (run.stderr or "")
+
+def refresh_agents(version: str, nodehub: str, previous: str) -> None:
+    """Refresh managed agents through the unified agent-sync path.
+
+    Version-string replacement is deliberately gone: it made stale instructions
+    look updated without replacing L2/L3. The migration tool lists and updates
+    only agents carrying ARK_RULES/TIER1, and verifies changed=false afterwards.
+    """
+    tool = Path(__file__).resolve().parent / "migrate_agents.py"
+    if not tool.is_file():
+        raise RuntimeError(f"找不到 {tool}")
+    workspaces = [
+        item.strip()
+        for item in os.environ.get(
+            "ARK_AGENT_WORKSPACES", "66f56c0f-69cd-43ef-b7c6-c582889dd600"
+        ).split(",")
+        if item.strip()
+    ]
+    command = [sys.executable, str(tool), "--apply", "--multica-bin",
+               os.environ.get("MULTICA_BIN", "multica")]
+    for workspace in workspaces:
+        command += ["--workspace-id", workspace]
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=1800,
+    )
+    out = (result.stdout or "") + (result.stderr or "")
     for line in out.splitlines():
-        if "updated" in line or line.startswith("AGENTS_CHANGED="):
+        if line.strip():
             print("  " + line.strip())
-    if "AGENTS_CHANGED=" not in out:
-        raise RuntimeError(f"智能体刷新未完成：{out[-300:]}")
+    if result.returncode != 0:
+        raise RuntimeError(f"智能体同步未全部通过：{out[-500:]}")
 
 
 def verify(version: str, metas: dict[str, dict]) -> None:
@@ -475,6 +498,8 @@ def main() -> int:
         for name, latest_name in (("lstest", "lstest"), ("ark-kb", "ark-kb"), ("ark-node", "ark-node")):
             meta = json.loads(http_get(f"{PUBLIC}/repos/{name}/latest.json").decode("utf-8"))
             print(f"  {name:<10} OSS commit={meta['commit'][:12]}")
+        step("核对 agent-layers")
+        verify_agent_layers(catalog["version"])
         print("\n结论：一致")
         return 0
 
@@ -514,6 +539,9 @@ def main() -> int:
 
     step("7 发布并验证 index")
     publish_index(args.nodehub, metas, args.allow_republish, publish_repo_bundle)
+
+    step("7.1 验证 agent-layers 与 index 指针")
+    verify_agent_layers(args.version)
 
     if args.sync_nodes:
         step("8 强制同步节点")

@@ -30,6 +30,10 @@ ARK_RE = re.compile(r"<!--\s*ARK_RULES:BEGIN\s*-->.*?<!--\s*ARK_RULES:END\s*-->"
 RULESET_RE = re.compile(r"<!--\s*ruleset\s+(\S+)([^>]*)-->")
 ATTR_RE = re.compile(r"([A-Za-z0-9_]+)=([^\s>]+)")
 LEGACY_PRESERVE_MARKERS = ("ARK_LOCAL", "ARK_ENDPOINTS")
+LEGACY_SELF_SYNC_HEADING_RE = re.compile(r"(?m)^##[ \t]+自更新[ \t]*\r?$")
+SECTION_HEADING_RE = re.compile(r"(?m)^##[ \t]+")
+AGENT_RULES_TOKEN = "agent-rules.json"
+LEGACY_SELF_SYNC_END = "<!-- TIER1:END -->"
 
 
 class SyncError(RuntimeError):
@@ -112,6 +116,70 @@ def preserved_region(text: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+def legacy_self_sync_sections(block: str) -> list[dict[str, Any]]:
+    """Locate ``## 自更新`` sections inside a TIER1 block.
+
+    Only the legacy section that actually references ``agent-rules.json`` is
+    removed later. Other ``##`` sections are left byte-for-byte untouched.
+    """
+    sections: list[dict[str, Any]] = []
+    for match in LEGACY_SELF_SYNC_HEADING_RE.finditer(block):
+        line_end = block.find("\n", match.end())
+        search_from = len(block) if line_end == -1 else line_end + 1
+        next_heading = SECTION_HEADING_RE.search(block, search_from)
+        if next_heading:
+            end = next_heading.start()
+        else:
+            marker = block.find(LEGACY_SELF_SYNC_END, search_from)
+            end = marker if marker != -1 else len(block)
+        sections.append(
+            {
+                "heading": match.group(0).strip(),
+                "start": match.start(),
+                "end": end,
+                "mentions_agent_rules": AGENT_RULES_TOKEN in block[match.start():end],
+            }
+        )
+    return sections
+
+
+def apply_legacy_self_sync_migration(text: str, *, enabled: bool) -> tuple[str, dict[str, Any]]:
+    """Detect and optionally remove the deprecated TIER1 self-sync section.
+
+    The old platform template carried a ``## 自更新`` block that told every
+    agent to poll ``noahsark/agent-rules.json``. The unified contract now lives
+    in ``index.json#agent_instruction_sync``. Removing exactly that block keeps
+    the rest of TIER1 byte-stable and avoids a chicken-and-egg bootstrap.
+    """
+    tier1 = extract_block(text, "TIER1")
+    sections = legacy_self_sync_sections(tier1) if tier1 else []
+    removed_sections: list[dict[str, Any]] = []
+    if tier1 and enabled:
+        removable = [item for item in sections if item["mentions_agent_rules"]]
+        for item in sorted(removable, key=lambda value: value["start"], reverse=True):
+            tier1 = tier1[: item["start"]] + tier1[item["end"] :]
+            removed_sections.append(item)
+            item["removed"] = True
+        if removed_sections:
+            text = TIER1_RE.sub(lambda _: tier1, text, count=1)
+
+    for item in sections:
+        item.setdefault("removed", False)
+
+    old_ark = extract_block(text, "ARK_RULES") or ""
+    ark_legacy = AGENT_RULES_TOKEN in old_ark
+    pending = any(
+        item["mentions_agent_rules"] and not item["removed"] for item in sections
+    )
+    info = {
+        "legacy_self_sync_present": bool(sections) or ark_legacy,
+        "legacy_self_sync_removed": bool(removed_sections) or ark_legacy,
+        "legacy_self_sync_pending": pending,
+        "legacy_self_sync_sections": sections,
+    }
+    return text, info
+
+
 def render_instructions(
     current: str,
     *,
@@ -124,7 +192,11 @@ def render_instructions(
     allow_repair: bool = False,
     allow_adopt: bool = False,
     agent_name: str = "",
+    migrate_legacy_self_sync: bool = False,
 ) -> tuple[str, dict[str, Any]]:
+    current, legacy_meta = apply_legacy_self_sync_migration(
+        current, enabled=migrate_legacy_self_sync
+    )
     preserved_kind, preserved = preserved_region(current)
     adopted = False
     generic = False
@@ -195,6 +267,7 @@ def render_instructions(
         "adopted_existing": adopted,
         "generic_scaffold": generic,
         "old_ruleset": old_version,
+        **legacy_meta,
     }
 
 
@@ -548,8 +621,17 @@ def sync_platform(args: argparse.Namespace) -> int:
         allow_repair=args.allow_repair,
         allow_adopt=bool(getattr(args, "adopt_existing", False)),
         agent_name=str(agent.get("name") or ""),
+        migrate_legacy_self_sync=bool(getattr(args, "migrate_legacy_self_sync", False)),
     )
     after_sha = sha256_text(rendered)
+
+    if meta.get("legacy_self_sync_pending") and args.apply:
+        raise SyncError(
+            "BLOCKED_LEGACY_SELF_SYNC",
+            "TIER1 still contains the deprecated agent-rules.json self-sync section; "
+            "rerun with --migrate-legacy-self-sync",
+            stage="template",
+        )
 
     gate = {"repos": {}, "blockers": []}
     if not args.skip_repos:
@@ -583,6 +665,10 @@ def sync_platform(args: argparse.Namespace) -> int:
         "preserved_sha256": meta["preserved_sha256"],
         "adopted_existing": meta["adopted_existing"],
         "generic_scaffold": meta["generic_scaffold"],
+        "legacy_self_sync_present": meta["legacy_self_sync_present"],
+        "legacy_self_sync_removed": meta["legacy_self_sync_removed"],
+        "legacy_self_sync_pending": meta["legacy_self_sync_pending"],
+        "legacy_self_sync_sections": meta["legacy_self_sync_sections"],
         "repos": gate["repos"],
         "services": _service_status(index),
         "attempts": 1,
@@ -643,6 +729,7 @@ def sync_platform(args: argparse.Namespace) -> int:
                 allow_repair=args.allow_repair,
                 allow_adopt=bool(getattr(args, "adopt_existing", False)),
                 agent_name=str(agent.get("name") or ""),
+                migrate_legacy_self_sync=bool(getattr(args, "migrate_legacy_self_sync", False)),
             )
         multica_update(args.multica_bin, workspace_id, agent_id, target, args.timeout, 1)
         readback = agent_instructions(multica_get(args.multica_bin, workspace_id, agent_id, args.timeout, 1))

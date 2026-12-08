@@ -96,6 +96,42 @@ port COM7 private note
 <!-- ARK_ENDPOINTS:END -->
 """
 
+LEGACY_TIER1 = (
+    "<!-- TIER1:BEGIN -->\r\n"
+    "# role\r\n"
+    "\r\n"
+    "## 自更新\r\n"
+    "run 开头 GET noahsark/agent-rules.json，比对 ruleset 标记。\r\n"
+    "\r\n"
+    "## 文档读取门禁\r\n"
+    "先读 longrun.md。\r\n"
+    "<!-- TIER1:END -->\r\n"
+)
+
+TIER1_WITHOUT_LEGACY = (
+    "<!-- TIER1:BEGIN -->\r\n"
+    "# role\r\n"
+    "\r\n"
+    "## 角色与边界\r\n"
+    "只执行本节点任务。\r\n"
+    "\r\n"
+    "## 文档读取门禁\r\n"
+    "先读 longrun.md。\r\n"
+    "<!-- TIER1:END -->\r\n"
+)
+
+TIER1_MANUAL_SELF_SYNC = (
+    "<!-- TIER1:BEGIN -->\r\n"
+    "# role\r\n"
+    "\r\n"
+    "## 自更新\r\n"
+    "人工维护，不引用旧规则文件。\r\n"
+    "\r\n"
+    "## 文档读取门禁\r\n"
+    "先读 longrun.md。\r\n"
+    "<!-- TIER1:END -->\r\n"
+)
+
 
 class ContextTest(unittest.TestCase):
     def test_explicit_platform(self) -> None:
@@ -244,6 +280,55 @@ class RenderTest(unittest.TestCase):
         rendered, _ = self.render(version="2.9.0", allow_repair=True)
         self.assertIn("ruleset 2.9.0", rendered)
 
+    def test_legacy_self_sync_removed_and_rest_preserved(self) -> None:
+        rendered, meta = agent_sync.render_instructions(
+            LEGACY_TIER1,
+            version="2.9.2",
+            l2="# L2 new\n",
+            l3="# L3 new\n",
+            l2_sha256="a" * 64,
+            l3_sha256="b" * 64,
+            migrate_legacy_self_sync=True,
+        )
+        tier1 = agent_sync.extract_block(rendered, "TIER1")
+        self.assertIsNotNone(tier1)
+        assert tier1 is not None
+        self.assertNotIn("自更新", tier1)
+        self.assertNotIn("agent-rules.json", tier1)
+        self.assertIn("## 文档读取门禁\r\n先读 longrun.md。\r\n", tier1)
+        self.assertTrue(meta["legacy_self_sync_present"])
+        self.assertTrue(meta["legacy_self_sync_removed"])
+        self.assertFalse(meta["legacy_self_sync_pending"])
+
+    def test_no_legacy_section_keeps_other_headings(self) -> None:
+        rendered, meta = agent_sync.render_instructions(
+            TIER1_WITHOUT_LEGACY,
+            version="2.9.2",
+            l2="# L2 new\n",
+            l3="# L3 new\n",
+            l2_sha256="a" * 64,
+            l3_sha256="b" * 64,
+            migrate_legacy_self_sync=True,
+        )
+        self.assertIn("## 角色与边界", rendered)
+        self.assertIn("## 文档读取门禁", rendered)
+        self.assertFalse(meta["legacy_self_sync_present"])
+        self.assertFalse(meta["legacy_self_sync_removed"])
+
+    def test_self_sync_without_agent_rules_is_not_removed(self) -> None:
+        rendered, meta = agent_sync.render_instructions(
+            TIER1_MANUAL_SELF_SYNC,
+            version="2.9.2",
+            l2="# L2 new\n",
+            l3="# L3 new\n",
+            l2_sha256="a" * 64,
+            l3_sha256="b" * 64,
+            migrate_legacy_self_sync=True,
+        )
+        self.assertIn("人工维护，不引用旧规则文件。", rendered)
+        self.assertTrue(meta["legacy_self_sync_present"])
+        self.assertFalse(meta["legacy_self_sync_removed"])
+        self.assertFalse(meta["legacy_self_sync_pending"])
 
 class RepoGateTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -353,6 +438,29 @@ class PlatformSyncTest(unittest.TestCase):
             with self.assertRaises(agent_sync.SyncError) as caught:
                 agent_sync.sync_platform(self.args(apply=True))
         self.assertEqual(caught.exception.code, "BLOCKED_SYNC_PLANNED")
+
+    def test_apply_blocks_unmigrated_legacy_tier1(self) -> None:
+        self.state["instructions"] = LEGACY_TIER1
+        args = self.args(apply=True)
+        args.migrate_legacy_self_sync = False
+        with mock.patch.dict(os.environ, {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"}, clear=False):
+            with mock.patch.object(agent_sync, "multica_get", self.fake_get):
+                with self.assertRaises(agent_sync.SyncError) as caught:
+                    agent_sync.sync_platform(args)
+        self.assertEqual(caught.exception.code, "BLOCKED_LEGACY_SELF_SYNC")
+
+    def test_apply_migrates_legacy_tier1(self) -> None:
+        self.state["instructions"] = LEGACY_TIER1
+        args = self.args(apply=True)
+        args.migrate_legacy_self_sync = True
+        with mock.patch.dict(os.environ, {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"}, clear=False):
+            with mock.patch.object(agent_sync, "multica_get", self.fake_get):
+                with mock.patch.object(agent_sync, "multica_update", self.fake_update):
+                    code = agent_sync.sync_platform(args)
+        self.assertEqual(code, 0)
+        self.assertNotIn("agent-rules.json", self.state["instructions"])
+        self.assertIn("## 文档读取门禁", self.state["instructions"])
+        self.assertIn("ruleset 2.9.1", self.state["instructions"])
 
 
 if __name__ == "__main__":

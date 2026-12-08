@@ -14,6 +14,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -87,6 +88,11 @@ def render_index(root):
     out = Path(root) / "out"
     out.mkdir(parents=True, exist_ok=True)
     catalog = copy.deepcopy(json.loads(CATALOG_PATH.read_text(encoding="utf-8")))
+    sync = catalog.get("agent_instruction_sync") or {}
+    manifest_uri = str(sync.get("manifest_uri") or "")
+    sync["manifest_uri"] = re.sub(
+        r"/v\d+\.\d+\.\d+/manifest\.json$", "/v1.0.0/manifest.json", manifest_uri
+    )
     for group in catalog["groups"]:
         for entry in group["entries"]:
             if entry.get("local") and entry.get("kind") != "service":

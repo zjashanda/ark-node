@@ -106,6 +106,8 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--allow-repair", action="store_true")
     sync.add_argument("--adopt-existing", action="store_true",
                       help="adopt non-empty instructions without ARK_RULES/TIER1 by wrapping them in TIER1")
+    sync.add_argument("--migrate-legacy-self-sync", action="store_true",
+                      help="remove the deprecated TIER1 ## 自更新 section that references agent-rules.json")
     sync.add_argument("--node", default=None)
     sync.add_argument("--runtime", default=None)
     sync.add_argument("--session-id", default=None)
