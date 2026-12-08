@@ -2,7 +2,7 @@
   "schema": "ark.knowledge-service.v1",
   "id": "svc.knowledge-service",
   "title": "NoahsArk Knowledge Service（8091）",
-  "version": "1.4.5",
+  "version": "1.5.0",
   "endpoint": "http://10.11.63.42:8091",
   "host": {
     "name": "bszT14",

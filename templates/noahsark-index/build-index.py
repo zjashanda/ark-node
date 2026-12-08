@@ -1330,6 +1330,8 @@ def build_index_json(cat, items, generated_at, content_commit):
             "path": cat["git"]["source"],
         },
         "workdir": dict(cat["workdir"]),
+        "agent_bootstrap": dict(cat.get("agent_bootstrap") or {}),
+        "agent_instruction_sync": dict(cat.get("agent_instruction_sync") or {}),
         "entry": {
             "markdown": object_url(cat["oss"], cat["oss"]["prefix"].strip("/") + "/index.md"),
             "json": object_url(cat["oss"], cat["oss"]["prefix"].strip("/") + "/index.json"),
@@ -1867,6 +1869,24 @@ def build_index_md(cat, items, generated_at, content_commit):
     add("- 回滚同样只还原这三个文件，不删除任何版本目录。")
     add("- 上传后逐个匿名读取校验，校验值与 manifest.json 不一致即视为发布失败。")
     add("- 服务契约改动必须同时改 services/*.json 与 catalog 条目；双声明漂移会让构建失败。")
+    add()
+    add("## 智能体初始化与说明同步")
+    add()
+    bootstrap = cat.get("agent_bootstrap") or {}
+    sync = cat.get("agent_instruction_sync") or {}
+    add("- 首次接入只初始化锦衣卫角色；普通 Codex/OpenCode 会话使用 execution_context，不伪造 Multica workspace。")
+    add("- 本地必须维护 agent.md、session.json、sync-receipt.json；当前会话读取旧说明时，更新后需要新开会话。")
+    add("- L1_ROLE 来源为本地，首次为空并由执行过程积累；同步永远保留，不上传 OSS，不覆盖。")
+    add("- L2_BASE 与 L3_SYSTEM 由 index.json 声明的 OSS manifest 发现、下载、校验并替换；失败保留旧版本，禁止半更新。")
+    add("- 初始化协议：%s；同步协议：%s；状态：%s。" % (
+        bootstrap.get("schema", "ark.agent-bootstrap.v1"),
+        sync.get("schema", "ark.agent-instruction-sync.v1"),
+        sync.get("status", "planned"),
+    ))
+    add("- 保留标记：%s；替换标记：%s。" % (
+        "、".join(sync.get("preserve_markers") or ["L1_ROLE"]),
+        "、".join(sync.get("replace_markers") or ["L2_BASE", "L3_SYSTEM"]),
+    ))
     add()
 
     add("## 本页版本")

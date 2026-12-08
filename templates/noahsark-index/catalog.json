@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.8.16",
+  "version": "2.9.0",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
@@ -19,6 +19,34 @@
     "windows": "D:\\zhsh\\workspace\\tasks\\<tasks-id>\\",
     "linux": "/home/zhsh/workspace/tasks/<tasks-id>/",
     "macos": "/Users/zhsh/workspace/tasks/<tasks-id>/"
+  },
+  "agent_bootstrap": {
+    "schema": "ark.agent-bootstrap.v1",
+    "entry": "noahsark/index.md",
+    "role": "jinyiwei",
+    "context": "execution_context",
+    "required_local_files": ["agent.md", "session.json", "sync-receipt.json"],
+    "layers": {
+      "l1": {
+        "source": "local",
+        "sync": false,
+        "marker": "L1_ROLE",
+        "rule": "首次创建空的本地沉淀区；后续执行过程中由智能体自己积累。"
+      },
+      "l2": {"source": "oss", "sync": true, "marker": "L2_BASE"},
+      "l3": {"source": "oss", "sync": true, "marker": "L3_SYSTEM"}
+    }
+  },
+  "agent_instruction_sync": {
+    "schema": "ark.agent-instruction-sync.v1",
+    "status": "planned",
+    "protocol_version": "v3-contract-1.0",
+    "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.0/manifest.json",
+    "enforce": false,
+    "preserve_markers": ["L1_ROLE"],
+    "replace_markers": ["L2_BASE", "L3_SYSTEM"],
+    "failure_policy": "保留旧 L2/L3，写 sync_error，不得半更新",
+    "requires_new_session_after_update": true
   },
   "regions": [
     {
@@ -1203,7 +1231,7 @@
           "kind": "service",
           "title": "NoahsArk Knowledge Service（8091）",
           "status": "available",
-          "version": "1.4.5",
+          "version": "1.5.0",
           "roles": [
             "external-reader",
             "coordinator",
