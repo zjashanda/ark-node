@@ -68,6 +68,27 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def catalog_pin(name: str) -> str | None:
+    target = PIN_IDS.get(name)
+    if not target:
+        return None
+    data = json.loads(CATALOG.read_text(encoding="utf-8"))
+    found: list[str] = []
+
+    def walk(value: object) -> None:
+        if isinstance(value, dict):
+            if value.get("id") == target and value.get("commit"):
+                found.append(str(value["commit"]))
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(data)
+    return found[0] if found else None
+
+
 def http_get(url: str, timeout: int = 40) -> bytes:
     with urllib.request.urlopen(url, timeout=timeout) as resp:
         return resp.read()
@@ -115,9 +136,20 @@ def build(repos: list[str]) -> dict[str, dict]:
         path, full, ref, needs_fetch = spec
         repo = Path(path)
         if needs_fetch:
-            git(repo, "-c", "credential.helper=", "fetch", "--quiet",
-                "https://github.com/%s.git" % full,
-                "main:refs/remotes/origin/main")
+            try:
+                git(repo, "-c", "credential.helper=", "fetch", "--quiet",
+                    "https://github.com/%s.git" % full,
+                    "main:refs/remotes/origin/main")
+            except RuntimeError as exc:
+                pin = catalog_pin(name)
+                if not pin:
+                    raise
+                try:
+                    git(repo, "cat-file", "-t", pin)
+                except RuntimeError:
+                    raise exc
+                git(repo, "update-ref", "refs/remotes/origin/main", pin)
+                print(f"  WARN {name} fetch failed, using catalog pin {pin[:12]}")
         commit = git(repo, "rev-parse", ref)
         short = commit[:12]
         for pattern in (f"{name}-*.bundle", f"{name}-*.tar.gz"):
