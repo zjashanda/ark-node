@@ -45,8 +45,8 @@ PUBLIC = f"{ENDPOINT}/noahsark"
 
 REPOS = {
     "lstest": ("D:/workstation/quattro/_cloud/lstest", "zjashanda/lstest", "HEAD", False),
-    "ark-kb": ("D:/workstation/quattro/nodehub/reports/repo-bundles/_repos/ark-kb",
-               "zjashanda/ark-kb", "origin/main", True),
+    "ark-kb": ("D:/workstation/quattro/data/remote-repos/zjashanda-20261125/ark-kb",
+               "zjashanda/ark-kb", "HEAD", False),
     "ark-node": (str(ROOT).replace("\\", "/"), "zjashanda/ark-node", "HEAD", False),
     "burner": ("D:/workstation/quattro/data/remote-repos/zjashanda-20261125/burner",
                "zjashanda/burner", "HEAD", False),
@@ -259,10 +259,14 @@ def commit_push(note: str, version: str) -> str:
     commit = git(ROOT, "rev-parse", "--short", "HEAD")
     last_error = ""
     for alias in ("github-zjashanda", "github-zjashanda-443"):
+        push_env = os.environ.copy()
+        push_env["GIT_TERMINAL_PROMPT"] = "0"
+        push_env["GCM_INTERACTIVE"] = "Never"
         res = subprocess.run(
             ["git", "-C", str(ROOT), "-c", "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=20",
              "push", f"{alias}:zjashanda/ark-node.git", "main:main"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace")
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            env=push_env, timeout=90)
         if res.returncode == 0:
             print(f"  pushed {commit} via {alias}")
             return commit
@@ -272,6 +276,9 @@ def commit_push(note: str, version: str) -> str:
     if token:
         import base64
         pair = base64.b64encode(f"x-access-token:{token}".encode("ascii")).decode("ascii")
+        push_env = os.environ.copy()
+        push_env["GIT_TERMINAL_PROMPT"] = "0"
+        push_env["GCM_INTERACTIVE"] = "Never"
         res = subprocess.run(
             [
                 "git", "-C", str(ROOT), "-c", "credential.helper=",
@@ -279,6 +286,7 @@ def commit_push(note: str, version: str) -> str:
                 "push", "origin", "main:main",
             ],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
+            env=push_env, timeout=90,
         )
         if res.returncode == 0:
             print(f"  pushed {commit} via https")
