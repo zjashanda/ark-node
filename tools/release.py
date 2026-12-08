@@ -29,6 +29,12 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 ROOT = Path(__file__).resolve().parents[1]
 STAGING = ROOT / "reports" / "repo-bundles"
 CATALOG = ROOT / "templates" / "noahsark-index" / "catalog.json"
