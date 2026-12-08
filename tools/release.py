@@ -290,7 +290,7 @@ def commit_push(note: str, version: str) -> str:
     raise RuntimeError(f"推送失败：{last_error}")
 
 
-def publish_index(nodehub: str, metas: dict[str, dict]) -> None:
+def publish_index(nodehub: str, metas: dict[str, dict], allow_republish: bool = False) -> None:
     import shlex
 
     nodehub_path = Path(nodehub)
@@ -315,6 +315,7 @@ def publish_index(nodehub: str, metas: dict[str, dict]) -> None:
     if not ak or not sk:
         raise RuntimeError("缺少 ACCESS_KEY_ID / ACCESS_KEY_SECRET")
 
+    republish = " --allow-republish" if allow_republish else ""
     script = f"""set -u
 cd /home/bszheng/ark-node-publish-2521 || exit 4
 git remote set-url origin {shlex.quote(remote_bundle)}
@@ -322,7 +323,7 @@ GIT_TERMINAL_PROMPT=0 git fetch --quiet origin HEAD || exit 2
 git reset --hard --quiet FETCH_HEAD
 echo "HEAD=$(git rev-parse --short HEAD)"
 env ACCESS_KEY_ID={shlex.quote(ak)} ACCESS_KEY_SECRET={shlex.quote(sk)} \\
-  python3 templates/noahsark-index/publish-index.py --apply --yes --allow-dirty
+  python3 templates/noahsark-index/publish-index.py --apply --yes --allow-dirty{republish}
 echo "RC=$?"
 """
     local_script = STAGING / "_publish_index.sh"
@@ -450,6 +451,7 @@ def main() -> int:
     parser.add_argument("--sync-nodes", action="store_true")
     parser.add_argument("--agents", action="store_true")
     parser.add_argument("--previous-version", default="", help="刷新智能体时要把旧版本号替换成 --version")
+    parser.add_argument("--allow-republish", action="store_true", help="允许重发同版本索引（仅用于发布后立即修正）")
     parser.add_argument("--nodehub", default="D:/workstation/quattro/nodehub")
     args = parser.parse_args()
 
@@ -509,7 +511,7 @@ def main() -> int:
     publish_layers()
 
     step("7 发布并验证 index")
-    publish_index(args.nodehub, metas)
+    publish_index(args.nodehub, metas, args.allow_republish)
 
     if args.sync_nodes:
         step("8 强制同步节点")
