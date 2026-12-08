@@ -25,7 +25,11 @@
     "entry": "noahsark/index.md",
     "role": "jinyiwei",
     "context": "execution_context",
-    "required_local_files": ["agent.md", "session.json", "sync-receipt.json"],
+    "required_local_files": [
+      "agent.md",
+      "session.json",
+      "sync-receipt.json"
+    ],
     "layers": {
       "l1": {
         "source": "local",
@@ -33,20 +37,43 @@
         "marker": "L1_ROLE",
         "rule": "首次创建空的本地沉淀区；后续执行过程中由智能体自己积累。"
       },
-      "l2": {"source": "oss", "sync": true, "marker": "L2_BASE"},
-      "l3": {"source": "oss", "sync": true, "marker": "L3_SYSTEM"}
+      "l2": {
+        "source": "oss",
+        "sync": true,
+        "marker": "L2_BASE"
+      },
+      "l3": {
+        "source": "oss",
+        "sync": true,
+        "marker": "L3_SYSTEM"
+      }
     }
   },
   "agent_instruction_sync": {
     "schema": "ark.agent-instruction-sync.v1",
     "status": "available",
-    "protocol_version": "v3-contract-1.0",
+    "protocol_version": "v3-contract-1.1",
     "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.1/manifest.json",
     "enforce": true,
-    "preserve_markers": ["L1_ROLE", "TIER1", "ARK_LOCAL", "ARK_ENDPOINTS"],
-    "platform_preserve_markers": ["TIER1", "ARK_LOCAL", "ARK_ENDPOINTS"],
-    "local_preserve_markers": ["L1_ROLE"],
-    "replace_markers": ["L2_BASE", "L3_SYSTEM", "ARK_RULES"],
+    "preserve_markers": [
+      "L1_ROLE",
+      "TIER1",
+      "ARK_LOCAL",
+      "ARK_ENDPOINTS"
+    ],
+    "platform_preserve_markers": [
+      "TIER1",
+      "ARK_LOCAL",
+      "ARK_ENDPOINTS"
+    ],
+    "local_preserve_markers": [
+      "L1_ROLE"
+    ],
+    "replace_markers": [
+      "L2_BASE",
+      "L3_SYSTEM",
+      "ARK_RULES"
+    ],
     "failure_policy": "保留旧 L2/L3，写 sync_error，不得半更新",
     "requires_new_session_after_update": true
   },
@@ -1383,7 +1410,7 @@
           "kind": "entry",
           "title": "创建入口（latest 清单）",
           "status": "available",
-          "version": "1.8.4",
+          "version": "1.8.5",
           "roles": [
             "external-reader",
             "coordinator",
@@ -1394,15 +1421,15 @@
           ],
           "requires": [],
           "oss": "noahsark/agent-template/latest/manifest.json",
-          "summary": "当前推荐版本清单（v1.8.1）。latest 只做指向，内容与 v1.8.1 逐字节一致，长期留存请改用版本目录。",
-          "sha256": "95d89c250dec98e731fb9554e3c76619c2c7e7f68025a47e6a3ecbe26dfcec4a"
+          "summary": "当前推荐版本清单（v1.8.5）。latest 只做指向，内容与 v1.8.5 逐字节一致，长期留存请改用版本目录。",
+          "sha256": "b258c6fc097f9b741346ae6be154f5dfad64a04b5495a9a6cb421a4454438170"
         },
         {
           "id": "agent-template.manifest",
           "kind": "entry",
-          "title": "模板清单 v1.8.1（不可变）",
+          "title": "模板清单 v1.8.5（不可变）",
           "status": "available",
-          "version": "1.8.4",
+          "version": "1.8.5",
           "roles": [
             "external-reader",
             "coordinator",
@@ -1412,16 +1439,16 @@
           "requires": [
             "agent-template.latest"
           ],
-          "oss": "noahsark/agent-template/v1.8.4/manifest.json",
-          "sha256": "843ed428b5292ee5a406c44a0dadee82a4e27f889c8f41b3ed2d850239813a55",
+          "oss": "noahsark/agent-template/v1.8.5/manifest.json",
+          "sha256": "b258c6fc097f9b741346ae6be154f5dfad64a04b5495a9a6cb421a4454438170",
           "summary": "版本、兼容矩阵、三个文件的校验值与发布来源；引用版本时以本条为准。"
         },
         {
           "id": "agent-template.template",
           "kind": "entry",
-          "title": "智能体模板正文 v1.8.1",
+          "title": "智能体模板正文 v1.8.5",
           "status": "available",
-          "version": "1.8.4",
+          "version": "1.8.5",
           "roles": [
             "external-reader",
             "coordinator",
@@ -1433,7 +1460,7 @@
           "requires": [
             "agent-template.manifest"
           ],
-          "oss": "noahsark/agent-template/v1.8.4/noahsark-agent-template.md",
+          "oss": "noahsark/agent-template/v1.8.5/noahsark-agent-template.md",
           "local": "templates/agents/noahsark-agent-template.md",
           "summary": "十二条硬约束：创建流程、角色、工作目录、代码与知识来源、资产与 1006、任务闭环、时间口径、凭据、监督契约、验收。",
           "sha256": "19e11c9cc5a44b91a2845e96d6b2e28496218b785e4dd04e1f24551bdb2af081"
@@ -1443,7 +1470,7 @@
           "kind": "entry",
           "title": "Agent Profile v1 结构定义",
           "status": "available",
-          "version": "1.8.4",
+          "version": "1.8.5",
           "roles": [
             "external-reader",
             "coordinator",
@@ -1453,17 +1480,17 @@
           "requires": [
             "agent-template.manifest"
           ],
-          "oss": "noahsark/agent-template/v1.8.4/agent-profile.v1.json",
+          "oss": "noahsark/agent-template/v1.8.5/agent-profile.v1.json",
           "local": "templates/agents/agent-profile.v1.json",
           "summary": "机器可校验的 Profile 字段定义（instructions、description、并发、角色、目录等）。",
-          "sha256": "ef77fa8b9a218d1cf08bff6926bf8d6a85dedda68cf1ef0e7a364b2c8778a9a7"
+          "sha256": "a4696fcd4d4fe913d030407793c147b31b038eacae4c68992b33dd1ddf722db7"
         },
         {
           "id": "agent-template.verifier",
           "kind": "entry",
           "title": "模板自检脚本",
           "status": "available",
-          "version": "1.8.4",
+          "version": "1.8.5",
           "roles": [
             "coordinator",
             "node-executor",
@@ -1472,17 +1499,17 @@
           "requires": [
             "agent-template.manifest"
           ],
-          "oss": "noahsark/agent-template/v1.8.4/verify-template.py",
+          "oss": "noahsark/agent-template/v1.8.5/verify-template.py",
           "local": "templates/agents/verify-template.py",
           "summary": "零依赖自检：校验 Profile 结构、必填字段、目录规则与禁用项，退出码非零即不合规。",
-          "sha256": "2cc3c8ccba70617acffed20c56c57320822bfa9aab0beb5a8cf870665e70755f"
+          "sha256": "3a23d17c4199f9d58fe38d37447eefb21e537cad52caf2b6849d0b48835fe70a"
         },
         {
           "id": "agent-template.schema",
           "kind": "entry",
           "title": "Agent Template 状态机 schema v1.6.0",
           "status": "available",
-          "version": "1.8.4",
+          "version": "1.8.5",
           "roles": [
             "coordinator",
             "node-executor"
@@ -1490,8 +1517,8 @@
           "requires": [
             "agent-template.manifest"
           ],
-          "oss": "noahsark/agent-template/v1.8.4/run-state.v1.json",
-          "sha256": "d9633c2277fc5017f925166867a98e0e903d67a44146355202ad7bdca43eaa07",
+          "oss": "noahsark/agent-template/v1.8.5/run-state.v1.json",
+          "sha256": "b6b0220154f1b19aca00d25abd887239338ae2832ece56b6f5dda6d5ae94d623",
           "summary": "ark.run-state.v1 门禁事件 schema（EXECUTION_CHECK/PROGRESS_5M/STAGE_FINISHED/BLOCKED/FINAL_RECEIPT）。"
         }
       ]

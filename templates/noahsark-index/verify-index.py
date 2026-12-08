@@ -227,14 +227,27 @@ def check_agent_instruction_sync(sync, errors):
             "agent_instruction_sync.status 非法: %r（必须属于 %s）"
             % (status, "/".join(AGENT_SYNC_STATUS))
         )
-    if sync.get("enforce") is not False:
-        errors.append("agent_instruction_sync.enforce 必须为 false")
+    enforce = sync.get("enforce")
+    if not isinstance(enforce, bool):
+        errors.append("agent_instruction_sync.enforce 必须是布尔值")
+    elif status == "available" and enforce is not True:
+        errors.append("agent_instruction_sync.enforce 在 status=available 时必须为 true")
+    elif status != "available" and enforce is not False:
+        errors.append("agent_instruction_sync.enforce 在未 available 时必须为 false")
     preserve = sync.get("preserve_markers")
-    if not isinstance(preserve, list) or "L1_ROLE" not in preserve:
+    protocol = str(sync.get("protocol_version") or "")
+    if not isinstance(preserve, list):
+        errors.append("agent_instruction_sync.preserve_markers 必须是数组")
+    elif protocol.startswith("v3-contract-1.1"):
+        required = {"L1_ROLE", "TIER1", "ARK_LOCAL", "ARK_ENDPOINTS"}
+        if not required.issubset(set(preserve)):
+            errors.append("agent_instruction_sync.preserve_markers 必须包含 %s" % "/".join(sorted(required)))
+    elif "L1_ROLE" not in preserve:
         errors.append("agent_instruction_sync.preserve_markers 必须包含 L1_ROLE")
     replace = sync.get("replace_markers")
-    if not isinstance(replace, list) or set(replace) != {"L2_BASE", "L3_SYSTEM"}:
-        errors.append("agent_instruction_sync.replace_markers 必须恰为 L2_BASE 与 L3_SYSTEM")
+    expected_replace = {"L2_BASE", "L3_SYSTEM", "ARK_RULES"} if protocol.startswith("v3-contract-1.1") else {"L2_BASE", "L3_SYSTEM"}
+    if not isinstance(replace, list) or set(replace) != expected_replace:
+        errors.append("agent_instruction_sync.replace_markers 必须恰为 %s" % "/".join(sorted(expected_replace)))
     uri = str(sync.get("manifest_uri") or "").strip()
     if not AGENT_LAYER_URI.fullmatch(uri):
         errors.append(
