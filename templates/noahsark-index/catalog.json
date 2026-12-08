@@ -1260,7 +1260,7 @@
           "kind": "git",
           "title": "ark-node 节点入口",
           "status": "available",
-          "version": "main@5d18f8ea598b",
+          "version": "main@8f00fcefda6b",
           "roles": [
             "external-reader",
             "coordinator",
@@ -1271,7 +1271,7 @@
           "requires": [],
           "git": "zjashanda/ark-node",
           "file": "README.md",
-          "commit": "5d18f8ea598b8835488178137b2fd8004d83f446",
+          "commit": "8f00fcefda6bd42eab0677e3f30412064373abb0",
           "summary": "identity/probe/init/env/fetch 一套 CLI，Windows 与 Linux 共用；节点身份与目录契约的入口。"
         },
         {
@@ -1558,7 +1558,7 @@
           "kind": "git",
           "title": "节点命令行入口",
           "status": "available",
-          "version": "main@5d18f8ea598b",
+          "version": "main@8f00fcefda6b",
           "roles": [
             "node-executor",
             "hardware-bench",
@@ -1569,7 +1569,7 @@
           ],
           "git": "zjashanda/ark-node",
           "file": "bin/ark-node",
-          "commit": "5d18f8ea598b8835488178137b2fd8004d83f446",
+          "commit": "8f00fcefda6bd42eab0677e3f30412064373abb0",
           "summary": "节点侧统一入口命令：环境同步、目录初始化、身份与探测、取件；Windows 用 bin/ark-node.ps1。"
         }
       ]
@@ -1755,7 +1755,7 @@
           "kind": "git",
           "title": "ark-node · 节点运行时",
           "status": "available",
-          "version": "main@5d18f8ea598b",
+          "version": "main@8f00fcefda6b",
           "roles": [
             "coordinator",
             "node-executor",
@@ -1763,7 +1763,7 @@
           ],
           "requires": [],
           "git": "zjashanda/ark-node",
-          "commit": "5d18f8ea598b8835488178137b2fd8004d83f446",
+          "commit": "8f00fcefda6bd42eab0677e3f30412064373abb0",
           "summary": "节点侧能力：环境同步、目录初始化、身份与探测、取件；本总览的源文件也在本仓库。"
         },
         {
