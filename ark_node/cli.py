@@ -62,6 +62,19 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument("--out", default=None, help="同时写入指定文件")
     probe.add_argument("--deep", action="store_true", help="额外探测 git remote / 磁盘明细")
 
+    bootstrap = sub.add_parser("bootstrap", help="初始化或更新本地锦衣卫 agent.md")
+    bootstrap.add_argument("--index-uri", required=True, help="index.md 或 index.json 的本地/HTTP 地址")
+    bootstrap.add_argument("--agent-dir", default=".noahsark/jinyiwei", help="本地锦衣卫目录")
+    bootstrap.add_argument("--node", default=None, help="节点名；缺省从 identity 解析")
+    bootstrap.add_argument("--platform", default=None, choices=["codex", "opencode"], help="本地会话平台")
+    bootstrap.add_argument("--session-name", default=None, help="会话名称")
+    bootstrap.add_argument("--session-id", default=None, help="稳定 session_id")
+    bootstrap.add_argument("--session-created-at", default=None, help="会话创建时间")
+    bootstrap.add_argument("--runtime", default=None, help="本地 runtime 标识")
+    bootstrap.add_argument("--timeout", type=float, default=20.0, help="HTTP 超时秒数")
+    bootstrap.add_argument("--dry-run", action="store_true", help="只校验并输出，不写本地文件")
+    bootstrap.add_argument("--json", action="store_true", help="机器可读输出")
+
     # -------------------------------------------------------------- fetch
     fetch = sub.add_parser("fetch", help="安全取件（status/index/fetch/archive）")
     fetch.add_argument("argv", nargs=argparse.REMAINDER, help="透传给 fetch 子命令")
@@ -92,6 +105,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             from . import probe
 
             return probe.run(args)
+        if args.command == "bootstrap":
+            from . import bootstrap
+
+            return bootstrap.run(args)
         if args.command == "fetch":
             from . import fetch as fetch_mod
 
