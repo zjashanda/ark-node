@@ -23,8 +23,8 @@
     "artifact_note": "2026-12-09 源码已迁入 ark-servers 单仓；节点工作副本为 /home/bszheng/ark-servers/services/knowledge-8091。",
     "source_repo": "zjashanda/ark-servers",
     "source_subdir": "services/knowledge-8091",
-    "source_commit": "397aab78db9189a90ee57660bec2316272ed6919",
-    "evidence": "2026-12-09 bszT14 ark-servers@397aab7 部署；8091 健康 version=1.5.0，deps 全 ok；8092 自描述 version=1.5.0，upstream_version=1.5.0"
+    "source_commit": "da6c2f7f2800c3784905b764857f45e392e789c8",
+    "evidence": "2026-12-09 bszT14 ark-servers@da6c2f7 部署；8091 健康 version=1.5.0，deps 全 ok；8092 自描述 version=1.5.0，upstream_version=1.5.0"
   },
   "auth": {
     "mode": "bearer",
@@ -613,7 +613,7 @@
       "promotion-state-advance",
       "services-discovery-200",
       "curator-notify-issue-created",
-      "source-in-ark-servers@397aab7"
+      "source-in-ark-servers@da6c2f7"
     ],
     "pending": [
       "从索引发布侧执行的在线探测回执（check-services.py --probe）",

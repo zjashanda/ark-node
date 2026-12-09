@@ -6,13 +6,16 @@
     python tools/release.py --version 2.8.4 --note "..." --sync-nodes --agents
 
 顺序（任一步失败即中止）：
-    1 校验三仓库已推送、工作区无关键改动
-    2 重建仓库包（bundle + tarball + 元数据）
-    3 上传 OSS 并逐个 sha 校验
-    4 按元数据改 catalog 的版本与 pin
-    5 提交并推送 ark-node
-    6 发布 index.json 并公开读回验证
-    7 可选：强制同步节点 / 刷新智能体
+    1 校验仓库已推送、工作区无关键改动
+    2 先写 catalog 并提交推送，形成唯一内容提交
+    3 从该提交重建仓库包（bundle + tarball + 元数据）
+    4 上传 OSS 并逐个 sha 校验
+    5 发布 index.json 并公开读回验证
+    6 可选：强制同步节点 / 刷新智能体
+
+`ark-node` 自身条目使用 ``main@$SELF`` / ``$SELF`` 占位，由
+`build-index.py` 在构建时解析为本次内容提交，避免“先打包后改 catalog”
+造成的 bundle、index 与 pin 三提交漂移。
 """
 
 from __future__ import annotations
@@ -219,7 +222,23 @@ def upload(repos: list[str]) -> None:
         print(f"  {name:<10} 上传并校验通过 {meta['commit'][:12]}")
 
 
-def bump_catalog(version: str, metas: dict[str, dict]) -> None:
+def local_repo_commits() -> dict[str, str]:
+    commits: dict[str, str] = {}
+    for name, spec in REPOS.items():
+        if not spec:
+            continue
+        repo = Path(spec[0])
+        commits[name] = git(repo, "rev-parse", "HEAD")
+    return commits
+
+
+def prepare_catalog(version: str, commits: dict[str, str]) -> str:
+    """Write all active repo pins before packaging.
+
+    The ark-node entry is symbolic (``$SELF``) and is resolved by build-index.py
+    to the commit that contains this catalog. That removes the previous ordering
+    defect where the bundle was built before the catalog commit.
+    """
     text = CATALOG.read_text(encoding="utf-8")
     data = json.loads(text)
     old_version = data.get("version")
@@ -227,37 +246,38 @@ def bump_catalog(version: str, metas: dict[str, dict]) -> None:
         raise RuntimeError(f"catalog 版本行格式不符：{old_version}")
     text = text.replace(f'"version": "{old_version}",', f'"version": "{version}",', 1)
 
-    entries: dict[str, dict] = {}
-    for group in data.get("groups", []):
-        for entry in group.get("entries", []):
-            if entry.get("id") in PIN_IDS.values():
-                entries[entry["id"]] = entry
-
-    for name, entry_id in PIN_IDS.items():
-        meta = metas.get(name)
-        if not meta:
-            continue
-        entry = entries.get(entry_id)
-        if not entry:
-            raise RuntimeError(f"catalog 缺少条目 {entry_id}")
-        old_ver = entry["version"]
-        old_commit = entry["commit"]
-        new_short = meta["commit"][:12]
-        new_ver = f"main@{new_short}"
-        text = text.replace(f'"version": "{old_ver}",', f'"version": "{new_ver}",')
-        text = text.replace(f'"commit": "{old_commit}",', f'"commit": "{meta["commit"]}",')
+    # Replace every active reference that still points at the previous repo pin.
+    # Ark-node references are symbolic so the commit can be known before the
+    # commit exists. Other repos already have immutable commits at this point.
+    for entry_id in PIN_IDS.values():
+        match = re.search(
+            r'("id"\s*:\s*"' + re.escape(entry_id) + r'"[\s\S]{0,500}?"version"\s*:\s*")([^"]+)("[\s\S]{0,500}?"commit"\s*:\s*")([^"]+)(")',
+            text,
+        )
+        if not match:
+            raise RuntimeError(f"catalog 缺少完整 pin 条目 {entry_id}")
+        old_ver, old_commit = match.group(2), match.group(4)
+        name = next(key for key, value in PIN_IDS.items() if value == entry_id)
+        if name == "ark-node":
+            new_ver, new_commit = "main@$SELF", "$SELF"
+        else:
+            commit = commits[name]
+            new_ver, new_commit = f"main@{commit[:12]}", commit
+        text = text.replace(old_ver, new_ver)
+        text = text.replace(old_commit, new_commit)
         print(f"  {entry_id:<14} {old_ver} -> {new_ver}")
 
     json.loads(text)
     CATALOG.write_text(text, encoding="utf-8", newline="")
     print(f"  catalog 版本 {old_version} -> {version}")
+    return text
 
 
 def commit_push(note: str, version: str) -> str:
     git(ROOT, "add", "templates/noahsark-index/catalog.json")
     git(ROOT, "-c", "user.name=bszheng", "-c", "user.email=bszheng@listenai.com",
         "commit", "-q", "-m", f"index: {version} {note}".strip())
-    commit = git(ROOT, "rev-parse", "--short", "HEAD")
+    commit = git(ROOT, "rev-parse", "HEAD")
     last_error = ""
     for alias in ("github-zjashanda", "github-zjashanda-443"):
         push_env = os.environ.copy()
@@ -269,7 +289,7 @@ def commit_push(note: str, version: str) -> str:
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             env=push_env, timeout=90)
         if res.returncode == 0:
-            print(f"  pushed {commit} via {alias}")
+            print(f"  pushed {commit[:12]} via {alias}")
             return commit
         last_error = (res.stderr or res.stdout).strip()[:200]
 
@@ -290,7 +310,7 @@ def commit_push(note: str, version: str) -> str:
             env=push_env, timeout=90,
         )
         if res.returncode == 0:
-            print(f"  pushed {commit} via https")
+            print(f"  pushed {commit[:12]} via https")
             return commit
         last_error = (res.stderr or res.stdout).strip()[:200]
     if os.environ.get("ARK_ALLOW_PUSH_FAILURE") == "1":
@@ -468,6 +488,18 @@ def verify(version: str, metas: dict[str, dict]) -> None:
     if index.get("version") != version:
         raise RuntimeError(f"OSS index 版本 {index.get('version')} != {version}")
     print(f"  index.json version={index['version']}")
+    index_commit = str((index.get("git") or {}).get("commit") or "")
+    if index_commit != metas["ark-node"]["commit"]:
+        raise RuntimeError(
+            f"index content commit {index_commit[:12]} != ark-node bundle {metas['ark-node']['commit'][:12]}"
+        )
+    self_item = next(
+        (item for item in index.get("items") or [] if item.get("id") == PIN_IDS["ark-node"]),
+        None,
+    )
+    if not self_item or self_item.get("source_commit") != index_commit:
+        raise RuntimeError("index git.ark-node source_commit != index content commit")
+    print(f"  self pin={index_commit[:12]} == content commit")
     for name in metas:
         meta = json.loads(http_get(f"{PUBLIC}/repos/{name}/latest.json").decode("utf-8"))
         if meta["commit"] != metas[name]["commit"]:
@@ -523,34 +555,28 @@ def main() -> int:
             print(f"  ✗ {item}")
         return 1
 
-    step("2 重建仓库包")
-    metas = build(repos)
+    step("2 更新 catalog 并提交")
+    prepare_catalog(args.version, local_repo_commits())
+    content_commit = commit_push(args.note or args.version, args.version)
+    print(f"  content commit={content_commit}")
 
-    step("3 上传 OSS")
+    step("3 重建仓库包")
+    metas = build(repos)
+    if metas.get("ark-node", {}).get("commit") != content_commit:
+        raise RuntimeError("ark-node bundle commit != catalog content commit")
+
+    step("4 上传 OSS")
     upload(list(metas.keys()))
 
-    step("4 更新 catalog")
-    bump_catalog(args.version, metas)
-
-    step("5 commit and push ark-node")
-    metadata_commit = commit_push(args.note or args.version, args.version)
-
-    # The publish host must see the metadata commit containing the new catalog,
-    # while OSS latest.json must stay on the content commit from step 2.
-    # Build a publish-only bundle that is not uploaded to OSS.
-    publish_repo_bundle = None
-    if "ark-node" in repos:
-        publish_repo_bundle = STAGING / f"ark-node-publish-{metadata_commit}.bundle"
-        git(ROOT, "bundle", "create", str(publish_repo_bundle), "HEAD")
-
-    step("6 发布 agent-layers")
+    step("5 发布 agent-layers")
     publish_layers()
 
-    step("7 发布并验证 index")
-    publish_index(args.nodehub, metas, args.allow_republish, publish_repo_bundle)
+    step("6 发布并验证 index")
+    publish_index(args.nodehub, metas, args.allow_republish)
 
-    step("7.1 验证 agent-layers 与 index 指针")
+    step("7 验证 agent-layers、index 与包元数据")
     verify_agent_layers(args.version)
+    verify(args.version, metas)
 
     if args.sync_nodes:
         step("8 强制同步节点")

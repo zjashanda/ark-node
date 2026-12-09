@@ -856,7 +856,7 @@ def cross_check_agent_manifest(local_path, digest):
     return None
 
 
-def resolve_entries(cat):
+def resolve_entries(cat, content_commit=None):
     oss = cat["oss"]
     git_conf = cat["git"]
     resolved = []
@@ -919,6 +919,11 @@ def resolve_entries(cat):
                     entry["file"],
                 )
 
+            if content_commit:
+                if item.get("version") == "main@$SELF":
+                    item["version"] = "main@%s" % content_commit[:12]
+                if item.get("_source_commit") == "$SELF":
+                    item["_source_commit"] = content_commit
             resolved.append(item)
     return resolved
 
@@ -2002,7 +2007,7 @@ def write_text(path, text):
 
 
 def render(cat, content_commit, generated_at, out_dir, extra=None):
-    resolved = resolve_entries(cat)
+    resolved = resolve_entries(cat, content_commit)
     index_md = build_index_md(cat, resolved, generated_at, content_commit)
     index_json = build_index_json(cat, resolved, generated_at, content_commit)
 
