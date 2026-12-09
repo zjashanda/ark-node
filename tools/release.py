@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -273,12 +275,120 @@ def prepare_catalog(version: str, commits: dict[str, str]) -> str:
     return text
 
 
+def _github_request(method: str, path: str, body: dict | None = None) -> dict:
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("缺少 GITHUB_TOKEN，无法使用 GitHub API 推送")
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    request = urllib.request.Request(
+        "https://api.github.com" + path,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+            "User-Agent": "noahsark-release",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:500]
+        raise RuntimeError(f"GitHub API {method} {path} 失败 {exc.code}: {detail}") from exc
+
+
+def github_api_push(repo: str, branch: str, commit: str) -> str:
+    """Push a local commit over the GitHub Git Data API.
+
+    The API creates an equivalent commit object without Git's trailing message
+    newline, so the local branch is rewritten to the API commit after verifying
+    that the tree is identical. This is the fallback for unreliable Git HTTPS
+    transport and keeps every downstream pin on the actual remote commit.
+    """
+    remote = _github_request("GET", f"/repos/{repo}/git/ref/heads/{branch}")["object"]["sha"]
+    if remote == commit:
+        return commit
+    parent = git(ROOT, "rev-parse", f"{commit}^")
+    if remote != parent:
+        raise RuntimeError(f"{repo} 远端 {branch}={remote} 不是本地提交父提交 {parent}")
+    parent_tree = _github_request("GET", f"/repos/{repo}/git/commits/{parent}")["tree"]["sha"]
+    entries = []
+    diff = git(ROOT, "diff", "--name-status", "--no-renames", parent, commit)
+    for line in diff.splitlines():
+        status, path = line.split("\t", 1)
+        if status == "D":
+            entries.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
+            continue
+        mode = git(ROOT, "ls-tree", commit, "--", path).split()[0]
+        content = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{commit}:{path}"])
+        blob = _github_request(
+            "POST",
+            f"/repos/{repo}/git/blobs",
+            {"content": base64.b64encode(content).decode("ascii"), "encoding": "base64"},
+        )
+        entries.append({"path": path, "mode": mode, "type": "blob", "sha": blob["sha"]})
+    tree = _github_request(
+        "POST",
+        f"/repos/{repo}/git/trees",
+        {"base_tree": parent_tree, "tree": entries},
+    )
+    local_tree = git(ROOT, "rev-parse", f"{commit}^{{tree}}")
+    if tree["sha"] != local_tree:
+        raise RuntimeError(f"GitHub API tree {tree['sha']} != local tree {local_tree}")
+    identity = {
+        "name": git(ROOT, "show", "-s", "--format=%an", commit),
+        "email": git(ROOT, "show", "-s", "--format=%ae", commit),
+        "date": git(ROOT, "show", "-s", "--format=%aI", commit),
+    }
+    created = _github_request(
+        "POST",
+        f"/repos/{repo}/git/commits",
+        {
+            "message": git(ROOT, "show", "-s", "--format=%B", commit).rstrip("\n"),
+            "tree": tree["sha"],
+            "parents": [parent],
+            "author": identity,
+            "committer": identity,
+        },
+    )
+    _github_request(
+        "PATCH",
+        f"/repos/{repo}/git/refs/heads/{branch}",
+        {"sha": created["sha"], "force": False},
+    )
+
+    # Reproduce GitHub's commit object locally so HEAD and the remote ref agree.
+    local_raw = subprocess.check_output(["git", "-C", str(ROOT), "cat-file", "commit", commit]).decode("utf-8")
+    headers, _ = local_raw.split("\n\n", 1)
+    rebuilt = headers + "\n\n" + created["message"].rstrip("\n")
+    object_sha = subprocess.run(
+        ["git", "-C", str(ROOT), "hash-object", "-t", "commit", "-w", "--stdin"],
+        input=rebuilt.encode("utf-8"),
+        capture_output=True,
+    )
+    rebuilt_sha = object_sha.stdout.decode("ascii").strip()
+    if rebuilt_sha != created["sha"]:
+        raise RuntimeError(f"API 提交 {created['sha']} 无法在本地重建（得到 {rebuilt_sha}）")
+    git(ROOT, "update-ref", f"refs/heads/{branch}", created["sha"], commit)
+    return created["sha"]
+
+
 def commit_push(note: str, version: str) -> str:
     git(ROOT, "add", "templates/noahsark-index/catalog.json")
     git(ROOT, "-c", "user.name=bszheng", "-c", "user.email=bszheng@listenai.com",
         "commit", "-q", "-m", f"index: {version} {note}".strip())
     commit = git(ROOT, "rev-parse", "HEAD")
     last_error = ""
+    try:
+        pushed = github_api_push("zjashanda/ark-node", "main", commit)
+        print(f"  pushed {pushed[:12]} via GitHub API")
+        return pushed
+    except RuntimeError as exc:
+        last_error = str(exc)[:300]
+        print(f"  WARN GitHub API push failed: {last_error}")
     for alias in ("github-zjashanda", "github-zjashanda-443"):
         push_env = os.environ.copy()
         push_env["GIT_TERMINAL_PROMPT"] = "0"
@@ -295,7 +405,6 @@ def commit_push(note: str, version: str) -> str:
 
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if token:
-        import base64
         pair = base64.b64encode(f"x-access-token:{token}".encode("ascii")).decode("ascii")
         push_env = os.environ.copy()
         push_env["GIT_TERMINAL_PROMPT"] = "0"
