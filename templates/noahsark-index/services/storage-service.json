@@ -12,7 +12,7 @@
     "bind": "0.0.0.0",
     "scope": "internal",
     "data_root": "/srv/storage/ark/artifacts/ark-storage/",
-    "manage": "user systemd ark-storage.service，enabled + Linger=yes，Restart=on-failure",
+    "manage": "user systemd ark-storage.service，enabled + Linger=yes，Restart=always",
     "address_note": "对外固定入口只登记在 descriptor 的 fixed_entry；生成物剥离为 endpoint_ref。linux003 本机可走 loopback，其他节点走固定入口。"
   },
   "runtime": {
