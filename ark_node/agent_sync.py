@@ -31,12 +31,23 @@ RULESET_RE = re.compile(r"<!--\s*ruleset\s+(\S+)([^>]*)-->")
 ATTR_RE = re.compile(r"([A-Za-z0-9_]+)=([^\s>]+)")
 LEGACY_PRESERVE_MARKERS = ("ARK_LOCAL", "ARK_ENDPOINTS")
 LEGACY_SELF_SYNC_HEADING_RE = re.compile(r"(?m)^##[ \t]+自更新[ \t]*\r?$")
+LEGACY_AUTHORITY_HEADING_RE = re.compile(
+    r"(?m)^##[ \t]+(?:NoahsArk[ \t]+[^\n]*(?:契约|唯一有效)[^\n]*|"
+    r"NoahsArk[ \t]+(?:当前|最新)?体系[^\n]*(?:index|commit|版本|template|\d+\.\d+|\d{4}[-/]\d{2}[-/]\d{2})[^\n]*|"
+    r"体系(?:执行)?规则(?:更新)?[^\n]*)[ \t]*\r?$",
+    re.IGNORECASE,
+)
+LEGACY_AUTHORITY_BRACKET_RE = re.compile(
+    r"(?m)^【当前体系依据[^\n]*】[ \t]*\r?$"
+)
 SECTION_HEADING_RE = re.compile(r"(?m)^##[ \t]+")
+TIER1_END_RE = re.compile(r"<!--\s*TIER1:END\s*-->")
 AGENT_RULES_TOKEN = "agent-rules.json"
 DESCRIPTION_RULESET_RE = re.compile(r"\u4f53\u7cfb\u89c4\u5219\u96c6\s+([^\s\uff0c,\u3002;\uff1b\uff08\uff09)]+)")
 DESCRIPTION_INDEX_RE = re.compile(r"\bindex\s+([0-9]+(?:\.[0-9]+)*)", re.IGNORECASE)
 DESCRIPTION_RULESET_TOKEN = "\u4f53\u7cfb\u89c4\u5219\u96c6"
 LEGACY_SELF_SYNC_END = "<!-- TIER1:END -->"
+LEGACY_AUTHORITY_EMPTY_VISIBLE = 20
 
 
 class SyncError(RuntimeError):
@@ -158,52 +169,94 @@ def preserved_region(text: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-def legacy_self_sync_sections(block: str) -> list[dict[str, Any]]:
-    """Locate ``## 自更新`` sections inside a TIER1 block.
+def _mask_block(text: str, pattern: re.Pattern[str]) -> str:
+    """Hide a protected block while preserving character offsets and newlines."""
+    return pattern.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)), text, count=1)
 
-    Only the legacy section that actually references ``agent-rules.json`` is
-    removed later. Other ``##`` sections are left byte-for-byte untouched.
+
+def _section_end(text: str, search_from: int, next_heading: re.Match[str] | None) -> int:
+    candidates = [len(text)]
+    if next_heading:
+        candidates.append(next_heading.start())
+    tier1_end = TIER1_END_RE.search(text, search_from)
+    if tier1_end:
+        candidates.append(tier1_end.start())
+    for match in ARK_RE.finditer(text):
+        if match.start() >= search_from:
+            candidates.append(match.start())
+            break
+    return min(candidates)
+
+
+def _bracket_section_end(text: str, search_from: int) -> int:
+    """Find the end of a bracketed legacy system snapshot.
+
+    Legacy node agents often start with a single ``【当前体系依据…】``
+    paragraph rather than a Markdown heading. The snapshot ends at a blank
+    line, the next bracketed section, or the next Markdown heading.
     """
+    candidates = [len(text)]
+    blank = re.search(r"(?m)^[ \t]*\r?$", text[search_from:])
+    if blank:
+        candidates.append(search_from + blank.start())
+    bracket = re.search(r"(?m)^【[^】]+】[ \t]*\r?$", text[search_from:])
+    if bracket:
+        candidates.append(search_from + bracket.start())
+    heading = SECTION_HEADING_RE.search(text, search_from)
+    if heading:
+        candidates.append(heading.start())
+    tier1_end = TIER1_END_RE.search(text, search_from)
+    if tier1_end:
+        candidates.append(tier1_end.start())
+    for match in ARK_RE.finditer(text):
+        if match.start() >= search_from:
+            candidates.append(match.start())
+            break
+    return min(candidates)
+
+
+def legacy_self_sync_sections(text: str) -> list[dict[str, Any]]:
+    """Locate deprecated ``## 自更新`` sections outside ARK_RULES.
+
+    Older platform templates did not have TIER1 and kept the deprecated section
+    in the raw instructions. Scanning a masked copy lets us support TIER1,
+    ARK_RULES-only and markerless legacy documents with one implementation.
+    Only sections that actually reference ``agent-rules.json`` are removed.
+    """
+    masked = _mask_block(text, ARK_RE)
     sections: list[dict[str, Any]] = []
-    for match in LEGACY_SELF_SYNC_HEADING_RE.finditer(block):
-        line_end = block.find("\n", match.end())
-        search_from = len(block) if line_end == -1 else line_end + 1
-        next_heading = SECTION_HEADING_RE.search(block, search_from)
-        if next_heading:
-            end = next_heading.start()
-        else:
-            marker = block.find(LEGACY_SELF_SYNC_END, search_from)
-            end = marker if marker != -1 else len(block)
+    for match in LEGACY_SELF_SYNC_HEADING_RE.finditer(masked):
+        line_end = masked.find("\n", match.end())
+        search_from = len(masked) if line_end == -1 else line_end + 1
+        next_heading = SECTION_HEADING_RE.search(masked, search_from)
+        end = _section_end(text, search_from, next_heading)
         sections.append(
             {
-                "heading": match.group(0).strip(),
+                "heading": text[match.start():match.end()].strip(),
                 "start": match.start(),
                 "end": end,
-                "mentions_agent_rules": AGENT_RULES_TOKEN in block[match.start():end],
+                "mentions_agent_rules": AGENT_RULES_TOKEN in text[match.start():end],
             }
         )
     return sections
 
 
 def apply_legacy_self_sync_migration(text: str, *, enabled: bool) -> tuple[str, dict[str, Any]]:
-    """Detect and optionally remove the deprecated TIER1 self-sync section.
+    """Detect and optionally remove the deprecated self-sync section.
 
     The old platform template carried a ``## 自更新`` block that told every
     agent to poll ``noahsark/agent-rules.json``. The unified contract now lives
-    in ``index.json#agent_instruction_sync``. Removing exactly that block keeps
-    the rest of TIER1 byte-stable and avoids a chicken-and-egg bootstrap.
+    in ``index.json#agent_instruction_sync``. This works for TIER1, ARK_RULES
+    and markerless legacy documents.
     """
-    tier1 = extract_block(text, "TIER1")
-    sections = legacy_self_sync_sections(tier1) if tier1 else []
+    sections = legacy_self_sync_sections(text)
     removed_sections: list[dict[str, Any]] = []
-    if tier1 and enabled:
+    if enabled:
         removable = [item for item in sections if item["mentions_agent_rules"]]
         for item in sorted(removable, key=lambda value: value["start"], reverse=True):
-            tier1 = tier1[: item["start"]] + tier1[item["end"] :]
+            text = text[: item["start"]] + text[item["end"] :]
             removed_sections.append(item)
             item["removed"] = True
-        if removed_sections:
-            text = TIER1_RE.sub(lambda _: tier1, text, count=1)
 
     for item in sections:
         item.setdefault("removed", False)
@@ -222,6 +275,134 @@ def apply_legacy_self_sync_migration(text: str, *, enabled: bool) -> tuple[str, 
     return text, info
 
 
+def legacy_authority_sections(text: str) -> list[dict[str, Any]]:
+    """Locate obsolete system-level sections outside ARK_RULES.
+
+    Old agents used ``## NoahsArk 当前唯一有效体系`` / ``## NoahsArk 体系最新契约``
+    (and one ``## 体系执行规则更新`` variant) before ARK_RULES existed. Some
+    node agents only carried a ``【当前体系依据…】`` snapshot paragraph. Both
+    forms carry stale versions and are superseded by the new L2/L3 block.
+    """
+    masked = _mask_block(text, ARK_RE)
+    sections: list[dict[str, Any]] = []
+    for match in LEGACY_AUTHORITY_HEADING_RE.finditer(masked):
+        line_end = masked.find("\n", match.end())
+        search_from = len(masked) if line_end == -1 else line_end + 1
+        next_heading = SECTION_HEADING_RE.search(masked, search_from)
+        end = _section_end(text, search_from, next_heading)
+        sections.append(
+            {
+                "heading": text[match.start():match.end()].strip(),
+                "start": match.start(),
+                "end": end,
+                "kind": "heading",
+                # The heading regex only matches known obsolete authority
+                # contracts. Generic role headings such as
+                # ``## NoahsArk 体系与职责`` are deliberately left untouched.
+                "has_version_marker": True,
+            }
+        )
+    for match in LEGACY_AUTHORITY_BRACKET_RE.finditer(masked):
+        line_end = masked.find("\n", match.end())
+        search_from = len(masked) if line_end == -1 else line_end + 1
+        end = _bracket_section_end(text, search_from)
+        sections.append(
+            {
+                "heading": text[match.start():match.end()].strip(),
+                "start": match.start(),
+                "end": end,
+                "kind": "bracketed_snapshot",
+                "has_version_marker": any(
+                    token in text[match.start():end].lower()
+                    for token in ("index", "noahsark", "agent template", "commit")
+                ),
+            }
+        )
+    return sections
+
+
+def _merged_ranges(sections: list[dict[str, Any]]) -> list[tuple[int, int]]:
+    """Return union ranges so nested snapshots cannot shift each other."""
+    ranges = sorted(
+        (int(item["start"]), int(item["end"])) for item in sections
+    )
+    merged: list[list[int]] = []
+    for start, end in ranges:
+        if not merged or start > merged[-1][1]:
+            merged.append([start, end])
+        else:
+            merged[-1][1] = max(merged[-1][1], end)
+    return [(start, end) for start, end in merged]
+
+
+def _clean_role_description(text: str, version: str) -> str:
+    """Strip version markers from a description before using it as role text."""
+    value = str(text or "").strip()
+    if not value:
+        return ""
+    rendered, _ = render_description(value, version)
+    value = re.split(r"[；;]\s*(?:体系规则集|index)\b", rendered, maxsplit=1)[0]
+    value = re.sub(r"[（(]\s*(?:index|体系规则集|版本)\s+[0-9][0-9A-Za-z.\-]*\s*[）)]", "", value, flags=re.IGNORECASE)
+    value = re.sub(r"\b(?:index|commit)\s+[0-9][0-9A-Za-z.\-]*", "", value, flags=re.IGNORECASE)
+    value = re.sub(r"[；;，,、\s]+$", "", value).strip()
+    return value
+
+
+def _visible_role_text(text: str) -> str:
+    """Return non-whitespace role text outside generated ARK/TIER1 framing."""
+    outside = ARK_RE.sub("", text)
+    outside = re.sub(r"<!--\s*TIER1:(?:BEGIN|END)\s*-->", "", outside)
+    return re.sub(r"\s+", "", outside)
+
+
+def apply_legacy_authority_migration(
+    text: str, *, enabled: bool, role_stub: str = ""
+) -> tuple[str, dict[str, Any]]:
+    """Remove obsolete system-level sections without erasing the agent role.
+
+    If the old instructions consisted only of a stale system contract, the
+    migration replaces it with a deterministic role stub built from the live
+    agent name/description. This is safer than keeping a stale ``2.x`` contract
+    that claims to be authoritative. If no role stub is available, the section
+    is kept and reported as ``kept_due_to_role`` to avoid data loss.
+    """
+    sections = legacy_authority_sections(text)
+    removed_sections: list[dict[str, Any]] = []
+    kept_due_to_role = False
+    role_stub_inserted = False
+    if enabled and sections:
+        candidate = text
+        removable = [item for item in sections if item["has_version_marker"]]
+        for start, end in sorted(_merged_ranges(removable), reverse=True):
+            candidate = candidate[:start] + candidate[end:]
+        if len(_visible_role_text(candidate)) < LEGACY_AUTHORITY_EMPTY_VISIBLE:
+            if role_stub.strip():
+                if extract_block(candidate, "TIER1"):
+                    candidate = replace_block(
+                        candidate, "TIER1", wrap_block("TIER1", role_stub)
+                    )
+                else:
+                    candidate = candidate.rstrip() + "\n\n" + role_stub.strip() + "\n"
+                role_stub_inserted = True
+            else:
+                kept_due_to_role = True
+        if not kept_due_to_role:
+            text = candidate
+            for item in removable:
+                item["removed"] = True
+                removed_sections.append(item)
+    for item in sections:
+        item.setdefault("removed", False)
+    info = {
+        "legacy_authority_present": bool(sections),
+        "legacy_authority_removed": bool(removed_sections),
+        "legacy_authority_kept_due_to_role": kept_due_to_role,
+        "legacy_authority_role_stub_inserted": role_stub_inserted,
+        "legacy_authority_sections": sections,
+    }
+    return text, info
+
+
 def render_instructions(
     current: str,
     *,
@@ -234,29 +415,35 @@ def render_instructions(
     allow_repair: bool = False,
     allow_adopt: bool = False,
     agent_name: str = "",
+    agent_description: str = "",
     migrate_legacy_self_sync: bool = False,
+    migrate_legacy_authority: bool = False,
+    legacy_compatible: bool = False,
 ) -> tuple[str, dict[str, Any]]:
-    current, legacy_meta = apply_legacy_self_sync_migration(
-        current, enabled=migrate_legacy_self_sync
-    )
-    preserved_kind, preserved = preserved_region(current)
     adopted = False
     generic = False
+    preserved_kind, preserved = preserved_region(current)
     if preserved is None:
-        if current.strip() and not allow_adopt:
-            raise SyncError(
-                "UNSUPPORTED_AGENT_TEMPLATE",
-                "instructions contain neither ARK_RULES nor TIER1; use --adopt-existing to adopt",
-                stage="template",
-            )
-        if not allow_adopt:
+        has_legacy_body = bool(current.strip())
+        can_adopt = allow_adopt or (legacy_compatible and has_legacy_body)
+        if not can_adopt:
+            if has_legacy_body:
+                raise SyncError(
+                    "UNSUPPORTED_AGENT_TEMPLATE",
+                    "instructions contain neither ARK_RULES nor TIER1; "
+                    "use --adopt-existing or compatibility mode to adopt",
+                    stage="template",
+                )
             raise SyncError(
                 "EMPTY_AGENT_TEMPLATE",
                 "instructions are empty; use --adopt-existing to create a generic scaffold",
                 stage="template",
             )
         if current.strip():
-            current = wrap_block("TIER1", current) + "\n\n"
+            # Preserve the entire legacy body byte-for-byte. Do not use
+            # wrap_block() here because it strips leading/trailing whitespace.
+            body = current + ("" if current.endswith("\n") else "\n")
+            current = "<!-- TIER1:BEGIN -->\n" + body + "<!-- TIER1:END -->\n\n"
             adopted = True
             preserved_kind = "ADOPTED_TIER1"
         else:
@@ -267,9 +454,53 @@ def render_instructions(
             )
             generic = True
             preserved_kind = "GENERIC_TIER1"
-        preserved = extract_block(current, "TIER1")
-        if not preserved:
-            raise SyncError("UNSUPPORTED_AGENT_TEMPLATE", "failed to build preserved region", stage="template")
+
+    role_parts = [f"# {agent_name.strip()}" if agent_name.strip() else ""]
+    role_description = _clean_role_description(agent_description, version)
+    if role_description:
+        role_parts.append(role_description)
+    if any(role_parts):
+        role_parts.append("<!-- legacy_authority_replaced_with_role_stub -->")
+    role_stub = "\n\n".join(part for part in role_parts if part)
+    self_sync_enabled = migrate_legacy_self_sync or legacy_compatible
+    authority_enabled = migrate_legacy_authority or legacy_compatible
+    current, legacy_meta = apply_legacy_self_sync_migration(
+        current, enabled=self_sync_enabled
+    )
+    current, authority_meta = apply_legacy_authority_migration(
+        current, enabled=authority_enabled, role_stub=role_stub
+    )
+    preserved_kind, preserved = preserved_region(current)
+    if preserved is None:
+        raise SyncError("UNSUPPORTED_AGENT_TEMPLATE", "failed to build preserved region", stage="template")
+    visible_preserved = preserved
+    if preserved_kind == "TIER1":
+        visible_preserved = re.sub(
+            r"<!--\s*TIER1:BEGIN\s*-->|<!--\s*TIER1:END\s*-->",
+            "",
+            preserved,
+        )
+    if not visible_preserved.strip():
+        if role_stub.strip():
+            if extract_block(current, "TIER1"):
+                current = replace_block(
+                    current, "TIER1", wrap_block("TIER1", role_stub)
+                )
+            else:
+                current = role_stub.strip() + "\n\n" + current
+            preserved_kind, preserved = preserved_region(current)
+            legacy_meta["legacy_self_sync_role_stub_inserted"] = True
+        else:
+            raise SyncError(
+                "EMPTY_AGENT_TEMPLATE",
+                "legacy migration left no role content; "
+                "provide agent name/description or an explicit role body",
+                stage="template",
+            )
+    if adopted:
+        preserved_kind = "ADOPTED_TIER1"
+    elif generic:
+        preserved_kind = "GENERIC_TIER1"
 
     overlay_parts: list[str] = []
     domains: list[str] = []
@@ -308,10 +539,12 @@ def render_instructions(
         "preserved_sha256": sha256_text(preserved),
         "adopted_existing": adopted,
         "generic_scaffold": generic,
+        "legacy_compatible": legacy_compatible,
         "old_ruleset": old_version,
+        "agent_description_supplied": bool(agent_description.strip()),
         **legacy_meta,
+        **authority_meta,
     }
-
 
 def load_index(index_uri: str, timeout: float) -> dict[str, Any]:
     payload, _ = bootstrap._json_uri(bootstrap._index_json_uri(index_uri), timeout)
@@ -620,6 +853,50 @@ def _service_status(index: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def template_policy(args: argparse.Namespace) -> tuple[bool, bool, bool]:
+    """Return (allow_adopt, migrate_self_sync, legacy_compatible).
+
+    Compatibility is the default. ``--strict-template`` restores the old
+    fail-closed behaviour; explicit legacy flags still opt in when strict mode
+    is requested by an operator.
+    """
+    strict = getattr(args, "strict_template", False) is True
+    adopt = getattr(args, "adopt_existing", False) is True
+    migrate = getattr(args, "migrate_legacy_self_sync", False) is True
+    legacy = not strict
+    return (adopt, migrate or legacy, legacy)
+
+
+def platform_repo_gate(args: argparse.Namespace, index: dict[str, Any]) -> dict[str, Any]:
+    """Platform agents are instruction-only unless a repo root is explicit.
+
+    A Multica platform agent normally has no local checkout. Treating the
+    absence of ``repos/`` as a failure made instructions-only sync impossible.
+    Local mode still performs the four-repo gate.
+    """
+    gate: dict[str, Any] = {
+        "repos": {},
+        "blockers": [],
+        "scope": "NA-REPO-NOT-APPLICABLE",
+    }
+    if getattr(args, "skip_repos", False) is True:
+        gate["scope"] = "SKIPPED"
+        return gate
+    raw_root = getattr(args, "repos_root", None)
+    if raw_root is None or not str(raw_root).strip():
+        return gate
+    required = tuple(
+        item.strip()
+        for item in str(
+            getattr(args, "required_repos", "") or "ark-kb,ark-node,lstest,burner"
+        ).split(",")
+        if item.strip()
+    )
+    gate = repo_gate(index, Path(str(raw_root)).expanduser().resolve(), required)
+    gate["scope"] = "EXPLICIT"
+    return gate
+
+
 def sync_platform(args: argparse.Namespace) -> int:
     env = dict(os.environ)
     if args.workspace_id:
@@ -631,6 +908,7 @@ def sync_platform(args: argparse.Namespace) -> int:
     context = context_mod.detect(explicit="platform", env=env)
     workspace_id = str(context["workspace_id"])
     agent_id = str(context["agent_id"])
+    started_at = util.now_display()
 
     index_uri = str(args.index_uri or os.environ.get("ARK_INDEX_URI") or DEFAULT_INDEX)
     index = load_index(index_uri, args.timeout)
@@ -654,7 +932,9 @@ def sync_platform(args: argparse.Namespace) -> int:
     layers = load_layers(index_uri, sync, args.timeout, args.retries)
     agent = multica_get(args.multica_bin, workspace_id, agent_id, args.timeout, args.retries)
     current = agent_instructions(agent)
+    current_description = str(agent.get("description") or "")
     before_sha = sha256_text(current)
+    allow_adopt, migrate_self_sync, legacy_compatible = template_policy(args)
     rendered, meta = render_instructions(
         current,
         version=str(index.get("version") or ""),
@@ -664,12 +944,13 @@ def sync_platform(args: argparse.Namespace) -> int:
         l3_sha256=layers["l3_sha256"],
         overlays=layers["overlays"],
         allow_repair=args.allow_repair,
-        allow_adopt=bool(getattr(args, "adopt_existing", False)),
+        allow_adopt=allow_adopt,
         agent_name=str(agent.get("name") or ""),
-        migrate_legacy_self_sync=bool(getattr(args, "migrate_legacy_self_sync", False)),
+        agent_description=current_description,
+        migrate_legacy_self_sync=migrate_self_sync,
+        legacy_compatible=legacy_compatible,
     )
     after_sha = sha256_text(rendered)
-    current_description = str(agent.get("description") or "")
     expected_description, description_meta = render_description(
         current_description,
         str(index.get("version") or ""),
@@ -685,24 +966,30 @@ def sync_platform(args: argparse.Namespace) -> int:
             stage="template",
         )
 
-    gate = {"repos": {}, "blockers": []}
-    if not args.skip_repos:
-        required = tuple(
-            item.strip()
-            for item in str(getattr(args, "required_repos", "") or "ark-kb,ark-node,lstest,burner").split(",")
-            if item.strip()
-        )
-        gate = repo_gate(index, Path(args.repos_root).expanduser().resolve(), required)
+    gate = platform_repo_gate(args, index)
 
     blockers = list(gate["blockers"])
+    index_git_commit = str((index.get("git") or {}).get("commit") or "")
     receipt = {
         "schema": SCHEMA_RECEIPT,
+        "execution_context": context["context_kind"],
         "context_kind": context["context_kind"],
+        "actor": {"type": "self", "id": agent_id},
+        "session_id": str(context.get("run_id") or f"{workspace_id}/{agent_id}"),
+        "local_workspace": None,
         "workspace_id": workspace_id,
         "agent_id": agent_id,
         "run_id": context.get("run_id"),
         "index_version": index.get("version"),
         "ruleset": str(index.get("version") or ""),
+        "index_git_commit": index_git_commit,
+        "root_commit": index_git_commit,
+        "layer_version": layers["version"],
+        "layers": {
+            "l1_preserved": bool(meta["tier1_preserved"]),
+            "l2_sha_match": True,
+            "l3_sha_match": True,
+        },
         "base_layers": {
             "version": layers["version"],
             "l2_sha256": layers["l2_sha256"],
@@ -714,6 +1001,8 @@ def sync_platform(args: argparse.Namespace) -> int:
         "description_before": current_description,
         "description_after": expected_description,
         "description_changed": description_changed,
+        "instructions_updated": False,
+        "description_updated": False,
         "description_has_version_marker": bool(
             description_meta["has_ruleset"] or description_meta["has_index"]
         ),
@@ -727,16 +1016,26 @@ def sync_platform(args: argparse.Namespace) -> int:
         "legacy_self_sync_removed": meta["legacy_self_sync_removed"],
         "legacy_self_sync_pending": meta["legacy_self_sync_pending"],
         "legacy_self_sync_sections": meta["legacy_self_sync_sections"],
+        "legacy_authority_present": meta["legacy_authority_present"],
+        "legacy_authority_removed": meta["legacy_authority_removed"],
+        "legacy_authority_kept_due_to_role": meta["legacy_authority_kept_due_to_role"],
+        "legacy_authority_role_stub_inserted": meta.get("legacy_authority_role_stub_inserted", False),
+        "legacy_authority_sections": meta["legacy_authority_sections"],
+        "repo_gate": gate["scope"],
         "repos": gate["repos"],
         "services": _service_status(index),
         "attempts": 1,
         "status": "CHECK",
         "blockers": blockers,
+        "started_at": started_at,
+        "finished_at": started_at,
         "updated_at": util.now_display(),
     }
 
     if blockers:
-        receipt["status"] = "BLOCKED"
+        receipt["status"] = "FAILED"
+        receipt["finished_at"] = util.now_display()
+        receipt["updated_at"] = receipt["finished_at"]
         if args.apply:
             path = write_receipt(args, context, receipt)
             util.emit({"ok": False, "mode": "apply", "receipt_path": str(path), **receipt})
@@ -745,9 +1044,25 @@ def sync_platform(args: argparse.Namespace) -> int:
         return util.EXIT_FAIL
 
     if before_sha == after_sha and not description_changed:
-        receipt["status"] = "PASS"
-        receipt["description_updated"] = False
-        util.emit({"ok": True, "skip": True, "reason": "already up to date", "receipt": receipt})
+        receipt["status"] = "COMPLETE"
+        receipt["instructions_updated"] = True
+        receipt["description_updated"] = True
+        receipt["description_changed"] = False
+        receipt["finished_at"] = util.now_display()
+        receipt["updated_at"] = receipt["finished_at"]
+        if args.apply:
+            path = write_receipt(args, context, receipt)
+            util.emit(
+                {
+                    "ok": True,
+                    "skip": True,
+                    "reason": "already up to date",
+                    "receipt_path": str(path),
+                    **receipt,
+                }
+            )
+        else:
+            util.emit({"ok": True, "skip": True, "reason": "already up to date", "receipt": receipt})
         return util.EXIT_OK
 
     if not args.apply:
@@ -763,6 +1078,7 @@ def sync_platform(args: argparse.Namespace) -> int:
                 "after_sha256": after_sha,
                 "description_changed": description_changed,
                 "description_after": expected_description,
+                "repo_gate": gate["scope"],
                 "repos": gate["repos"],
             }
         )
@@ -793,9 +1109,11 @@ def sync_platform(args: argparse.Namespace) -> int:
                 l3_sha256=layers["l3_sha256"],
                 overlays=layers["overlays"],
                 allow_repair=args.allow_repair,
-                allow_adopt=bool(getattr(args, "adopt_existing", False)),
+                allow_adopt=allow_adopt,
                 agent_name=str(agent.get("name") or ""),
-                migrate_legacy_self_sync=bool(getattr(args, "migrate_legacy_self_sync", False)),
+                agent_description=live_description,
+                migrate_legacy_self_sync=migrate_self_sync,
+                legacy_compatible=legacy_compatible,
             )
             target_description, _ = render_description(
                 live_description,
@@ -846,16 +1164,20 @@ def sync_platform(args: argparse.Namespace) -> int:
 
     receipt.update(
         {
-            "status": "PASS",
+            "status": "COMPLETE",
             "attempts": attempts,
             "instructions_before_sha256": sha256_text(current),
             "instructions_after_sha256": sha256_text(readback),
             "description_before": current_description,
             "description_after": readback_description,
-            "description_updated": readback_description != current_description,
+            "instructions_updated": readback == target,
+            "description_updated": readback_description == target_description,
+            "description_changed": readback_description != current_description,
+            "finished_at": util.now_display(),
             "backup_path": str(backup_path),
         }
     )
+    receipt["updated_at"] = receipt["finished_at"]
     path = write_receipt(args, context, receipt)
     util.emit({"ok": True, "mode": "apply", "receipt_path": str(path), **receipt})
     return util.EXIT_OK
@@ -879,14 +1201,16 @@ def sync_local(args: argparse.Namespace) -> int:
             "agent_instruction_sync.enforce is not true; apply refused",
             stage="preflight",
         )
-    gate = {"repos": {}, "blockers": []}
+    gate = {"repos": {}, "blockers": [], "scope": "NA-REPO-NOT-APPLICABLE"}
     if not args.skip_repos:
+        raw_root = getattr(args, "repos_root", None) or "repos"
         required = tuple(
             item.strip()
             for item in str(getattr(args, "required_repos", "") or "ark-kb,ark-node,lstest,burner").split(",")
             if item.strip()
         )
-        gate = repo_gate(index, Path(args.repos_root).expanduser().resolve(), required)
+        gate = repo_gate(index, Path(str(raw_root)).expanduser().resolve(), required)
+        gate["scope"] = "LOCAL"
     if gate["blockers"] and args.apply:
         util.emit({"ok": False, "mode": "local", "status": "BLOCKED", "repos": gate["repos"], "blockers": gate["blockers"]})
         return util.EXIT_FAIL
@@ -911,7 +1235,8 @@ def sync_local(args: argparse.Namespace) -> int:
             receipt = util.read_json(receipt_path)
             if isinstance(receipt, dict):
                 receipt["repos"] = gate["repos"]
-                receipt["status"] = "PASS"
+                receipt["repo_gate"] = gate["scope"]
+                receipt["status"] = "COMPLETE"
                 receipt["blockers"] = []
                 util.atomic_write_json(receipt_path, receipt, 0o600)
     return code

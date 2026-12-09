@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from ark_node import agent_sync, context as context_mod  # noqa: E402
+from ark_node import cli as cli_mod  # noqa: E402
 
 
 def write(path: Path, text: str) -> None:
@@ -422,6 +423,9 @@ class PlatformSyncTest(unittest.TestCase):
             timeout=5.0,
             retries=2,
             allow_repair=False,
+            strict_template=False,
+            adopt_existing=False,
+            migrate_legacy_self_sync=False,
         )
 
     def fake_get(self, *_args, **_kwargs) -> dict:
@@ -496,9 +500,10 @@ class PlatformSyncTest(unittest.TestCase):
                 agent_sync.sync_platform(self.args(apply=True))
         self.assertEqual(caught.exception.code, "BLOCKED_SYNC_PLANNED")
 
-    def test_apply_blocks_unmigrated_legacy_tier1(self) -> None:
+    def test_apply_blocks_unmigrated_legacy_tier1_in_strict_mode(self) -> None:
         self.state["instructions"] = LEGACY_TIER1
         args = self.args(apply=True)
+        args.strict_template = True
         args.migrate_legacy_self_sync = False
         with mock.patch.dict(os.environ, {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"}, clear=False):
             with mock.patch.object(agent_sync, "multica_get", self.fake_get):
@@ -518,6 +523,236 @@ class PlatformSyncTest(unittest.TestCase):
         self.assertNotIn("agent-rules.json", self.state["instructions"])
         self.assertIn("## 文档读取门禁", self.state["instructions"])
         self.assertIn("ruleset 2.9.1", self.state["instructions"])
+
+    def test_default_compatibility_adopts_markerless_and_skips_repo_gate(self) -> None:
+        self.state["instructions"] = (
+            "# Legacy Mika\n\n"
+            "Keep this role text.\n\n"
+            "## 自更新\n"
+            "GET noahsark/agent-rules.json every run.\n"
+        )
+        args = self.args(apply=True)
+        args.skip_repos = False
+        args.repos_root = None
+        with mock.patch.dict(os.environ, {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"}, clear=False):
+            with mock.patch.object(agent_sync, "multica_get", self.fake_get):
+                with mock.patch.object(agent_sync, "multica_update", self.fake_update):
+                    code = agent_sync.sync_platform(args)
+        self.assertEqual(code, 0)
+        self.assertIn("<!-- TIER1:BEGIN -->", self.state["instructions"])
+        self.assertIn("Legacy Mika", self.state["instructions"])
+        self.assertIn("<!-- ARK_RULES:BEGIN -->", self.state["instructions"])
+        self.assertNotIn("agent-rules.json", self.state["instructions"])
+        receipts = list(self.receipts.rglob("*.json"))
+        self.assertTrue(receipts)
+        receipt = json.loads(receipts[0].read_text(encoding="utf-8"))
+        self.assertEqual(receipt["repo_gate"], "NA-REPO-NOT-APPLICABLE")
+        self.assertTrue(receipt["adopted_existing"])
+        self.assertTrue(receipt["legacy_self_sync_removed"])
+
+
+class LegacyCompatibilityRenderTest(unittest.TestCase):
+    def render(self, text: str, **kwargs):
+        return agent_sync.render_instructions(
+            text,
+            version="2.9.1",
+            l2="l2",
+            l3="l3",
+            l2_sha256="a" * 64,
+            l3_sha256="b" * 64,
+            **kwargs,
+        )
+
+    def test_legacy_authority_removed_when_role_remains(self) -> None:
+        role = "Role paragraph that is deliberately long enough to survive migration. " * 3
+        source = (
+            "# Role\n\n"
+            + role
+            + "\n\n## NoahsArk 当前唯一有效体系（index 2.5.6）\n"
+            "old contract\n"
+        )
+        rendered, meta = self.render(
+            source, allow_adopt=True, legacy_compatible=True
+        )
+        self.assertIn(role.strip(), rendered)
+        self.assertNotIn("当前唯一有效体系", rendered)
+        self.assertTrue(meta["legacy_authority_removed"])
+
+    def test_legacy_authority_kept_when_it_is_the_only_role(self) -> None:
+        source = "## NoahsArk 体系最新契约（2026-11-20 · index 2.5.7）\nold contract\n"
+        rendered, meta = self.render(
+            source, allow_adopt=True, legacy_compatible=True
+        )
+        self.assertIn("NoahsArk 体系最新契约", rendered)
+        self.assertTrue(meta["legacy_authority_present"])
+        self.assertTrue(meta["legacy_authority_kept_due_to_role"])
+        self.assertFalse(meta["legacy_authority_removed"])
+
+    def test_legacy_authority_replaced_with_role_stub(self) -> None:
+        source = (
+            "## NoahsArk \u4f53\u7cfb\u6700\u65b0\u5951\u7ea6"
+            "\uff082026-11-20 \u00b7 index 2.5.7\uff09\n"
+            "old contract\n"
+        )
+        rendered, meta = self.render(
+            source,
+            allow_adopt=True,
+            legacy_compatible=True,
+            agent_name="Mika",
+            agent_description="Chief of Staff",
+        )
+        self.assertNotIn("NoahsArk", rendered)
+        self.assertIn("# Mika", rendered)
+        self.assertIn("Chief of Staff", rendered)
+        self.assertTrue(meta["legacy_authority_removed"])
+        self.assertTrue(meta["legacy_authority_role_stub_inserted"])
+        self.assertFalse(meta["legacy_authority_kept_due_to_role"])
+
+    def test_bracketed_snapshot_removed_when_role_remains(self) -> None:
+        role = "Role paragraph that is deliberately long enough to survive migration. " * 3
+        source = (
+            role
+            + "\n\n\u3010\u5f53\u524d\u4f53\u7cfb\u4f9d\u636e"
+            "\uff082026-12-08 \u66f4\u65b0\uff09\u3011\n"
+            "\u552f\u4e00\u5165\u53e3 index 2.9.0\n\n"
+            "\u3010\u89d2\u8272\u4e0e\u8fb9\u754c\u3011\nkeep this rule\n"
+        )
+        rendered, meta = self.render(
+            source, allow_adopt=True, legacy_compatible=True
+        )
+        self.assertIn(role.strip(), rendered)
+        self.assertNotIn("2.9.0", rendered)
+        self.assertIn("keep this rule", rendered)
+        self.assertTrue(meta["legacy_authority_removed"])
+
+    def test_generic_role_heading_is_not_mistaken_for_old_contract(self) -> None:
+        source = (
+            "# Role\n\n"
+            "## NoahsArk 体系与职责\n"
+            "This role paragraph must survive migration and remains owned by the agent.\n"
+        )
+        rendered, meta = self.render(
+            source, allow_adopt=True, legacy_compatible=True
+        )
+        self.assertIn("## NoahsArk 体系与职责", rendered)
+        self.assertIn("must survive migration", rendered)
+        self.assertFalse(meta["legacy_authority_removed"])
+
+    def test_overlapping_authority_sections_do_not_eat_trailing_role(self) -> None:
+        source = (
+            "# Role\n\n"
+            "## NoahsArk 体系最新契约（index 2.5.7）\n"
+            "old contract\n\n"
+            "【当前体系依据（index 2.5.7）】\n"
+            "old snapshot\n\n"
+            "## Role tail\n\n"
+            "tail content must survive\n"
+        )
+        rendered, meta = self.render(
+            source, allow_adopt=True, legacy_compatible=True
+        )
+        self.assertNotIn("2.5.7", rendered)
+        self.assertIn("## Role tail", rendered)
+        self.assertIn("tail content must survive", rendered)
+        self.assertTrue(meta["legacy_authority_removed"])
+
+    def test_self_sync_only_legacy_gets_role_stub(self) -> None:
+        source = (
+            "## 自更新\n"
+            "run GET noahsark/agent-rules.json and compare ruleset\n"
+        )
+        rendered, meta = self.render(
+            source,
+            allow_adopt=True,
+            legacy_compatible=True,
+            agent_name="Mika",
+            agent_description="Chief of Staff",
+        )
+        self.assertIn("# Mika", rendered)
+        self.assertIn("Chief of Staff", rendered)
+        self.assertNotIn("agent-rules.json", rendered)
+        self.assertTrue(meta["legacy_self_sync_role_stub_inserted"])
+
+    def test_role_stub_drops_stale_version_from_description(self) -> None:
+        source = "## NoahsArk 体系最新契约（index 2.5.7）\nold contract\n"
+        rendered, _ = self.render(
+            source,
+            allow_adopt=True,
+            legacy_compatible=True,
+            agent_name="Mika",
+            agent_description="绑定 pvm1003；体系规则集 2.5.7（index 2.5.7）。",
+        )
+        self.assertIn("# Mika", rendered)
+        self.assertIn("绑定 pvm1003", rendered)
+        self.assertNotIn("2.5.7", rendered)
+
+    def test_empty_not_created_by_compatibility(self) -> None:
+        with self.assertRaises(agent_sync.SyncError) as caught:
+            self.render("", allow_adopt=False, legacy_compatible=True)
+        self.assertEqual(caught.exception.code, "EMPTY_AGENT_TEMPLATE")
+
+    def test_adoption_preserves_legacy_whitespace(self) -> None:
+        source = "  leading\n\nrole body\n\n"
+        rendered, _ = self.render(source, allow_adopt=True)
+        self.assertIn(source[:-1], rendered)
+
+    def test_strict_template_keeps_markerless_rejection(self) -> None:
+        with self.assertRaises(agent_sync.SyncError) as caught:
+            self.render("markerless role", allow_adopt=False, legacy_compatible=False)
+        self.assertEqual(caught.exception.code, "UNSUPPORTED_AGENT_TEMPLATE")
+
+
+class TemplatePolicyTest(unittest.TestCase):
+    def test_default_is_legacy_compatible(self) -> None:
+        args = mock.Mock(strict_template=False)
+        self.assertEqual(agent_sync.template_policy(args), (False, True, True))
+
+    def test_strict_requires_explicit_flags(self) -> None:
+        args = mock.Mock(
+            strict_template=True,
+            adopt_existing=False,
+            migrate_legacy_self_sync=False,
+        )
+        self.assertEqual(agent_sync.template_policy(args), (False, False, False))
+
+
+class CliCheckAliasTest(unittest.TestCase):
+    def test_check_is_read_only_alias(self) -> None:
+        with mock.patch("ark_node.agent_sync.run", return_value=0) as run:
+            code = cli_mod.main(
+                [
+                    "agent-sync",
+                    "--mode",
+                    "platform",
+                    "--check",
+                    "--workspace-id",
+                    "ws",
+                    "--agent-id",
+                    "ag",
+                ]
+            )
+        self.assertEqual(code, 0)
+        parsed = run.call_args.args[0]
+        self.assertTrue(parsed.check)
+        self.assertFalse(parsed.apply)
+
+    def test_check_and_apply_are_rejected_together(self) -> None:
+        with mock.patch("ark_node.agent_sync.run") as run:
+            code = cli_mod.main(
+                [
+                    "agent-sync",
+                    "--mode",
+                    "platform",
+                    "--check",
+                    "--apply",
+                    "--workspace-id",
+                    "ws",
+                    "--agent-id",
+                    "ag",
+                ]
+            )
+        self.assertEqual(code, 2)
+        run.assert_not_called()
 
 
 if __name__ == "__main__":

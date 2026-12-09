@@ -326,6 +326,29 @@ class CliIntegrationTest(unittest.TestCase):
         code, out, err = run_verify(self.out)
         self.assertEqual(0, code, out + err)
 
+    def test_generated_index_exposes_runner_uri_and_sha(self):
+        index = json.loads((self.out / "index.json").read_text(encoding="utf-8"))
+        runner = index["agent_instruction_sync"]["runner"]
+        local = REPO_ROOT / "bin" / "agent-sync-bootstrap.py"
+        self.assertTrue(runner["uri"].endswith("/noahsark/agent-sync-bootstrap.py"))
+        self.assertEqual(hashlib.sha256(local.read_bytes()).hexdigest(), runner["sha256"])
+        self.assertEqual(local.stat().st_size, runner["bytes"])
+        index_md = (self.out / "index.md").read_text(encoding="utf-8")
+        self.assertIn(runner["uri"], index_md)
+        self.assertIn(runner["sha256"][:12], index_md)
+        self.assertIn("agent-sync-bootstrap.py --mode platform", index_md)
+
+    def test_catalog_layer_version_has_a_real_source_package(self):
+        catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+        manifest_uri = catalog["agent_instruction_sync"]["manifest_uri"]
+        match = re.search(r"/agent-layers/generic/(v\d+\.\d+\.\d+)/manifest\.json$", manifest_uri)
+        self.assertIsNotNone(match, manifest_uri)
+        source = HERE / "agent-src" / match.group(1)
+        self.assertTrue((source / "l2.md").is_file(), source)
+        self.assertTrue((source / "l3.md").is_file(), source)
+        self.assertIn("agent-sync-bootstrap.py", (source / "l2.md").read_text(encoding="utf-8"))
+        self.assertIn("agent-sync-bootstrap.py", (source / "l3.md").read_text(encoding="utf-8"))
+
     def test_legacy_index_without_agent_fields_passes(self):
         rewrite_index(
             self.out,

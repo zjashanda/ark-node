@@ -94,6 +94,26 @@ def managed(agent: dict[str, Any]) -> bool:
     return any(token in lowered for token in ("noahsark", "jinyiwei", "ark_rules", "锦衣卫"))
 
 
+def legacy_candidate(agent: dict[str, Any]) -> bool:
+    """Recognize NoahsArk agents created before ARK_RULES/TIER1.
+
+    This is only used when the operator explicitly passes ``--include-legacy``;
+    it never broadens the default batch migration.
+    """
+    text = str(agent.get("instructions") or "")
+    name = str(agent.get("name") or "").strip().lower()
+    if not text.strip():
+        return False
+    if name in ("mika", "mikark") or name.startswith(("锦衣卫", "翰林院")):
+        return True
+    if any(token in name for token in ("工部", "户部", "兵部", "礼部")):
+        return True
+    lowered = text.lower()
+    return "noahsark" in lowered and (
+        "index.md" in lowered or "体系" in text or "锦衣卫" in text
+    )
+
+
 def legacy_section_present(agent: dict[str, Any]) -> bool:
     text = str(agent.get("instructions") or "")
     if "TIER1:BEGIN" in text:
@@ -235,6 +255,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--retries", type=int, default=3)
     parser.add_argument("--include-unmanaged", action="store_true")
+    parser.add_argument(
+        "--include-legacy",
+        action="store_true",
+        help="include markerless NoahsArk agents, or explicit --agent-id selections",
+    )
     parser.add_argument("--keep-legacy-self-sync", action="store_true",
                         help="do not remove the old TIER1 ## 自更新 section")
     parser.add_argument("--report-dir", default=str(ROOT / "reports"))
@@ -277,7 +302,13 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             if agent.get("archived_at"):
                 continue
-            if not args.include_unmanaged and not managed(agent):
+            explicitly_selected = bool(selected and agent_id in selected)
+            is_managed = managed(agent)
+            is_legacy = (
+                bool(getattr(args, "include_legacy", False))
+                and (legacy_candidate(agent) or explicitly_selected)
+            )
+            if not args.include_unmanaged and not is_managed and not is_legacy:
                 continue
             entry: dict[str, Any] = {
                 "workspace_id": workspace_id,
@@ -286,6 +317,7 @@ def main(argv: list[str] | None = None) -> int:
                 "agent_name": agent.get("name"),
                 "old_ruleset": ruleset(agent),
                 "legacy_self_sync": legacy_section_present(agent),
+                "legacy_adopted": bool(is_legacy),
                 "status": "CHECK",
             }
             try:

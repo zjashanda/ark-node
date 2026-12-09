@@ -223,6 +223,28 @@ def upload(repos: list[str]) -> None:
             raise RuntimeError(f"{name} latest.json 回读校验失败 status={read_status}")
         print(f"  {name:<10} 上传并校验通过 {meta['commit'][:12]}")
 
+    bootstrap = ROOT / "bin" / "agent-sync-bootstrap.py"
+    if bootstrap.is_file():
+        data = bootstrap.read_bytes()
+        key = "noahsark/agent-sync-bootstrap.py"
+        status, _ = oss_put(
+            BUCKET,
+            endpoint,
+            key,
+            data,
+            ak,
+            sk,
+            visibility="public-read",
+            content_type="text/x-python; charset=utf-8",
+        )
+        if status not in (200, 201, 204):
+            raise RuntimeError(f"上传 {key} 失败 status={status}")
+        url = object_url(BUCKET, endpoint, key)
+        read_status, body = anon_get(url, timeout=30)
+        if read_status != 200 or hashlib.sha256(body).hexdigest() != hashlib.sha256(data).hexdigest():
+            raise RuntimeError(f"{key} 回读校验失败 status={read_status}")
+        print(f"  runner      上传并校验通过 sha256={hashlib.sha256(data).hexdigest()[:12]}")
+
 
 def local_repo_commits() -> dict[str, str]:
     commits: dict[str, str] = {}
@@ -618,6 +640,13 @@ def verify(version: str, metas: dict[str, dict]) -> None:
         if meta["commit"] != metas[name]["commit"]:
             raise RuntimeError(f"{name} latest.json commit 不符")
         print(f"  {name:<10} latest.json commit={meta['commit'][:12]} ok")
+    bootstrap = ROOT / "bin" / "agent-sync-bootstrap.py"
+    if bootstrap.is_file():
+        local = bootstrap.read_bytes()
+        remote = http_get(f"{PUBLIC}/agent-sync-bootstrap.py")
+        if hashlib.sha256(local).hexdigest() != hashlib.sha256(remote).hexdigest():
+            raise RuntimeError("agent-sync-bootstrap.py 与本地源不一致")
+        print(f"  runner      agent-sync-bootstrap.py sha256={hashlib.sha256(remote).hexdigest()[:12]} ok")
 
 
 def main() -> int:

@@ -89,13 +89,22 @@ def build_parser() -> argparse.ArgumentParser:
     # ---------------------------------------------------------- agent-sync
     sync = sub.add_parser("agent-sync", help="同步平台 instructions 或本地 agent.md")
     sync.add_argument("--mode", required=True, choices=["platform", "local"])
+    sync.add_argument(
+        "--check",
+        action="store_true",
+        help="read-only compatibility alias; same as omitting --apply",
+    )
     sync.add_argument("--apply", action="store_true", help="真正写入；缺省只读")
     sync.add_argument("--workspace-id", default=None)
     sync.add_argument("--agent-id", default=None)
     sync.add_argument("--run-id", default=None)
     sync.add_argument("--index-uri", default=None)
     sync.add_argument("--agent-dir", default=None)
-    sync.add_argument("--repos-root", default="repos")
+    sync.add_argument(
+        "--repos-root",
+        default=None,
+        help="optional repository root; platform mode checks repos only when provided, local mode defaults to repos",
+    )
     sync.add_argument("--required-repos", default="ark-kb,ark-node,lstest,burner")
     sync.add_argument("--skip-repos", action="store_true")
     sync.add_argument("--receipt-dir", default=None)
@@ -104,10 +113,21 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--timeout", type=float, default=20.0)
     sync.add_argument("--retries", type=int, default=3)
     sync.add_argument("--allow-repair", action="store_true")
-    sync.add_argument("--adopt-existing", action="store_true",
-                      help="adopt non-empty instructions without ARK_RULES/TIER1 by wrapping them in TIER1")
-    sync.add_argument("--migrate-legacy-self-sync", action="store_true",
-                      help="remove the deprecated TIER1 ## 自更新 section that references agent-rules.json")
+    sync.add_argument(
+        "--adopt-existing",
+        action="store_true",
+        help="explicitly adopt non-empty instructions without ARK_RULES/TIER1 (default in compatibility mode)",
+    )
+    sync.add_argument(
+        "--migrate-legacy-self-sync",
+        action="store_true",
+        help="explicitly remove deprecated ## 自更新 sections that reference agent-rules.json (default in compatibility mode)",
+    )
+    sync.add_argument(
+        "--strict-template",
+        action="store_true",
+        help="restore fail-closed template handling; reject markerless instructions unless an explicit legacy flag is given",
+    )
     sync.add_argument("--node", default=None)
     sync.add_argument("--runtime", default=None)
     sync.add_argument("--session-id", default=None)
@@ -127,6 +147,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not args.command:
         build_parser().print_help(sys.stderr)
         return util.EXIT_USAGE
+    if args.command == "agent-sync" and getattr(args, "check", False):
+        if args.apply:
+            util.info("--check and --apply are mutually exclusive")
+            return util.EXIT_USAGE
+        args.apply = False
 
     try:
         if args.command == "env":

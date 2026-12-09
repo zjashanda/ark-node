@@ -969,6 +969,21 @@ def short_sha(value):
     return value[:12]
 
 
+def agent_sync_payload(cat):
+    payload = dict(cat.get("agent_instruction_sync") or {})
+    runner_path = REPO_ROOT / "bin" / "agent-sync-bootstrap.py"
+    if runner_path.is_file():
+        payload["runner"] = {
+            "uri": object_url(
+                cat["oss"],
+                cat["oss"]["prefix"].strip("/") + "/agent-sync-bootstrap.py",
+            ),
+            "sha256": sha256_file(runner_path),
+            "bytes": runner_path.stat().st_size,
+        }
+    return payload
+
+
 def item_payload(item, content_commit, cat):
     source_commit = item.get("_source_commit") or content_commit
     payload = {
@@ -1323,6 +1338,8 @@ def build_index_json(cat, items, generated_at, content_commit):
         },
     )
 
+    sync_payload = agent_sync_payload(cat)
+
     payload = {
         "schema": INDEX_SCHEMA,
         "name": cat["name"],
@@ -1336,7 +1353,7 @@ def build_index_json(cat, items, generated_at, content_commit):
         },
         "workdir": dict(cat["workdir"]),
         "agent_bootstrap": dict(cat.get("agent_bootstrap") or {}),
-        "agent_instruction_sync": dict(cat.get("agent_instruction_sync") or {}),
+        "agent_instruction_sync": sync_payload,
         "entry": {
             "markdown": object_url(cat["oss"], cat["oss"]["prefix"].strip("/") + "/index.md"),
             "json": object_url(cat["oss"], cat["oss"]["prefix"].strip("/") + "/index.json"),
@@ -1878,12 +1895,21 @@ def build_index_md(cat, items, generated_at, content_commit):
     add("## 智能体初始化与说明同步")
     add()
     bootstrap = cat.get("agent_bootstrap") or {}
-    sync = cat.get("agent_instruction_sync") or {}
+    sync = agent_sync_payload(cat)
     add("- 首次接入只初始化锦衣卫角色；普通 Codex/OpenCode 会话使用 execution_context，不伪造 Multica workspace。")
     add("- 本地必须维护 agent.md、session.json、sync-receipt.json；当前会话读取旧说明时，更新后需要新开会话。")
     add("- L1_ROLE 来源为本地，首次为空并由执行过程积累；同步永远保留，不上传 OSS，不覆盖。")
     add("- L2_BASE 与 L3_SYSTEM 由 index.json 声明的 OSS manifest 发现、下载、校验并替换；失败保留旧版本，禁止半更新。")
     add("- 强制同步入口（2.9.1+）：平台智能体运行 `python -m ark_node agent-sync --mode platform --check|--apply --workspace-id <ws> --agent-id <id>`；本地会话用 `--mode local --agent-dir <dir>`。只替换 ARK_RULES 或 L2_BASE/L3_SYSTEM，保留区逐字节不变。")
+    runner = sync.get("runner") or {}
+    if runner:
+        add("- 平台没有 `ark-node` 时先使用零安装 runner：`%s`；下载后必须校验 `bytes=%s`、`sha256`（前 12 位 `%s`，完整值见 index.json）。" % (
+            runner.get("uri", ""), runner.get("bytes", ""), short_sha(runner.get("sha256", ""))
+        ))
+        add("- runner 用法：`python agent-sync-bootstrap.py --mode platform --workspace-id <ws> --agent-id <id> --check`；确认后把 `--check` 换成 `--apply`。旧说明和新说明都走同一条入口，不得手工改写说明冒充同步。")
+    else:
+        add("- 平台没有 `ark-node` 时，读取 `index.json#git.ark-node` 的 commit 和 `noahsark/repos/ark-node/latest.json`，核对 commit 后按 tarball SHA/bytes 校验并解压到隔离目录，再设置 `PYTHONPATH`。")
+        add("- 无法取得或校验 runner 报 `BLOCKED_ARK_NODE_UNAVAILABLE`，保留原文并停止，不得手工改写说明冒充同步。")
     add("- 初始化协议：%s；同步协议：%s；状态：%s。" % (
         bootstrap.get("schema", "ark.agent-bootstrap.v1"),
         sync.get("schema", "ark.agent-instruction-sync.v1"),
