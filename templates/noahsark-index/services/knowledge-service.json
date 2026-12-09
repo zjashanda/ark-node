@@ -612,11 +612,11 @@
       "promotion-packet-200",
       "promotion-state-advance",
       "services-discovery-200",
-      "curator-notify-issue-created"
+      "curator-notify-issue-created",
+      "source-in-ark-servers@397aab7"
     ],
     "pending": [
       "从索引发布侧执行的在线探测回执（check-services.py --probe）",
-      "knowledge service 源码入 Git 远端（当前只有节点本地提交 8a48126）",
       "1006 备份启用"
     ],
     "rule": "confirmed 只列节点回执里出现过的结论；没有实时探测前不得写成已验证在线。"
