@@ -44,11 +44,12 @@ ENDPOINT = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com"
 PUBLIC = f"{ENDPOINT}/noahsark"
 
 REPOS = {
-    "lstest": ("D:/workstation/quattro/_cloud/lstest", "zjashanda/lstest", "HEAD", False),
-    "ark-kb": ("D:/workstation/quattro/data/remote-repos/zjashanda-20261125/ark-kb",
+    "lstest": ("D:/workstation/quattro/noahsark/repos/lstest",
+               "zjashanda/lstest", "HEAD", False),
+    "ark-kb": ("D:/workstation/quattro/noahsark/repos/ark-kb",
                "zjashanda/ark-kb", "HEAD", False),
     "ark-node": (str(ROOT).replace("\\", "/"), "zjashanda/ark-node", "HEAD", False),
-    "burner": ("D:/workstation/quattro/data/remote-repos/zjashanda-20261125/burner",
+    "burner": ("D:/workstation/quattro/noahsark/repos/burner",
                "zjashanda/burner", "HEAD", False),
 }
 

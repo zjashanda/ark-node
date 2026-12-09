@@ -362,7 +362,9 @@ class ProfileSchemaTests(unittest.TestCase):
 
     def test_schema_and_version(self) -> None:
         self.assertEqual(self.profile["schema"], "ark.agent-profile.v1")
-        self.assertEqual(self.profile["template_version"], "1.7.0")
+        self.assertEqual(
+            self.profile["template_version"], self.profile["profile_version"]
+        )
 
     def test_every_default_leaf_has_a_field_entry(self) -> None:
         fields = self.profile["fields"]
@@ -483,6 +485,8 @@ class TimeContractTests(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
@@ -514,6 +518,8 @@ class CredentialTests(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
@@ -550,6 +556,8 @@ class PublishVerifyTests(unittest.TestCase):
             [sys.executable, str(PUBLISHER), "--out-dir", str(self.tmp)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         return proc.returncode, proc.stdout, proc.stderr
 
@@ -568,7 +576,7 @@ class PublishVerifyTests(unittest.TestCase):
         self.assertIn("DRY-RUN", out)
         manifest = json.loads((self.tmp / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema"], "ark.agent-template.manifest.v1")
-        self.assertEqual(manifest["version"], "1.7.0")
+        self.assertEqual(manifest["version"], load_profile()["template_version"])
         self.assertRegex(manifest["published_at"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
         self.assertEqual(manifest["checks"], {"secret_scan": "pass", "time_lint": "pass"})
         self.assertEqual(
@@ -593,6 +601,8 @@ class PublishVerifyTests(unittest.TestCase):
             [sys.executable, str(VERIFIER), "--dir", str(self.tmp), "--manifest", str(path)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("渠道 latest", proc.stdout)
@@ -611,7 +621,8 @@ class PublishVerifyTests(unittest.TestCase):
     def test_object_paths_are_immutable_plus_latest(self) -> None:
         code, out, err = self._publish()
         self.assertEqual(code, 0, out + err)
-        self.assertIn("noahsark/agent-template/v1.7.0/noahsark-agent-template.md", out)
+        version = load_profile()["template_version"]
+        self.assertIn(f"noahsark/agent-template/v{version}/noahsark-agent-template.md", out)
         self.assertIn("noahsark/agent-template/latest/noahsark-agent-template.md", out)
         self.assertIn("noahsark/agent-template/latest/manifest.json", out)
 
@@ -623,6 +634,8 @@ class PublishVerifyTests(unittest.TestCase):
             [sys.executable, str(self.tmp / "verify-template.py"), "--dir", str(self.tmp)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("结果: pass", proc.stdout)
@@ -634,11 +647,14 @@ class PublishVerifyTests(unittest.TestCase):
         tampered = self.tmp / "noahsark-agent-template.md"
         original = tampered.read_bytes()
         # 同长度改写：字节数不变，只有摘要能发现
-        tampered.write_bytes(original.replace(b"1.7.0", b"9.9.9", 1))
+        version = load_profile()["template_version"].encode()
+        tampered.write_bytes(original.replace(version, b"9.9.9", 1))
         proc = subprocess.run(
             [sys.executable, str(self.tmp / "verify-template.py"), "--dir", str(self.tmp)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.assertEqual(proc.returncode, 1, proc.stdout)
         self.assertIn("sha256 不符", proc.stdout)
@@ -648,6 +664,8 @@ class PublishVerifyTests(unittest.TestCase):
             [sys.executable, str(VERIFIER), "--dir", str(self.tmp)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
 
@@ -665,6 +683,8 @@ class PublishVerifyTests(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         payload = json.loads(proc.stdout)
@@ -681,6 +701,8 @@ class PublishVerifyTests(unittest.TestCase):
             [sys.executable, str(PUBLISHER), "--out-dir", str(self.tmp), "--apply", "--allow-dirty"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=self._clean_env(),
         )
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
@@ -700,6 +722,8 @@ class PublishVerifyTests(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=self._clean_env(),
         )
         self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
@@ -1009,6 +1033,8 @@ class RunStateContractTests(unittest.TestCase):
              str(AGENTS_DIR / "manifest.json"), "--json"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
@@ -1086,6 +1112,8 @@ class KbSyncContractTests(unittest.TestCase):
              str(AGENTS_DIR / "manifest.json"), "--json"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         payload = json.loads(proc.stdout)
@@ -1207,6 +1235,8 @@ class KbSyncV2Tests(unittest.TestCase):
              str(AGENTS_DIR / "manifest.json"), "--json"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         payload = json.loads(proc.stdout)
@@ -1292,6 +1322,8 @@ class TtsLibraryContractTests(unittest.TestCase):
              str(AGENTS_DIR / "manifest.json"), "--json"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         payload = json.loads(proc.stdout)

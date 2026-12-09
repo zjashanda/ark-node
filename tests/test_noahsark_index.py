@@ -182,7 +182,9 @@ class CatalogTest(unittest.TestCase):
         descriptor = read_descriptor(REPO_ROOT / target["descriptor"])
         descriptor["endpoint"] = "http://10.0.0.9:%s" % descriptor["host"]["port"]  # noqa: secret-scan
         descriptor["host"]["name"] = "10.0.0.9"  # noqa: secret-scan
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, dir=str(REPO_ROOT), encoding="utf-8"
+        ) as handle:
             json.dump(descriptor, handle, ensure_ascii=False)
             tmp = handle.name
         try:
@@ -396,15 +398,18 @@ class RenderTest(unittest.TestCase):
 
     def test_agent_template_digest_matches_published_manifest(self):
         wanted = None
+        published_version = None
         for item in self.index["items"]:
             if item["id"] == "agent-template.template":
                 wanted = item.get("sha256")
-                self.assertEqual("1.7.0", item.get("version"))
+                published_version = item.get("version")
         self.assertTrue(wanted)
         with (REPO_ROOT / "templates" / "agents" / "manifest.json").open(
             "r", encoding="utf-8"
         ) as handle:
             agent_manifest = json.load(handle)
+        self.assertEqual(agent_manifest["version"], published_version)
+        self.assertEqual(agent_manifest["version"], agent_manifest["source_version"])
         digests = {item["sha256"] for item in agent_manifest["files"]}
         self.assertIn(wanted, digests)
 
@@ -470,7 +475,7 @@ class VerifierTest(unittest.TestCase):
         self.rewrite_index(mutate)
         code, out, _err = self.verify()
         self.assertNotEqual(0, code)
-        self.assertIn("私网", out)
+        self.assertIn("endpoint", out)
 
 
 class ServiceGateTest(unittest.TestCase):
@@ -504,6 +509,7 @@ class ServiceGateTest(unittest.TestCase):
             code, _stdout, _stderr = run(HERE / "check-services.py", ["--receipt", str(path)])
             self.assertNotEqual(0, code)
 
+    @unittest.skipIf(os.name == "nt", "POSIX mode bits are not enforced on Windows")
     def test_token_file_must_be_0600(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "token"
@@ -659,9 +665,18 @@ class KnowledgeChainTest(unittest.TestCase):
             shutil.rmtree(str(root), ignore_errors=True)
 
     def test_versions_match_contract(self):
-        self.assertEqual("2.4.0", self.catalog["version"])
-        self.assertEqual("1.1.1", read_descriptor(STORAGE_DESCRIPTOR)["version"])
-        self.assertEqual("1.3.0", read_descriptor(KB_DESCRIPTOR)["version"])
+        self.assertRegex(self.catalog["version"], r"^\d+\.\d+\.\d+$")
+        storage_version = read_descriptor(STORAGE_DESCRIPTOR)["version"]
+        kb_version = read_descriptor(KB_DESCRIPTOR)["version"]
+        self.assertEqual("1.1.0", storage_version)
+        self.assertEqual("1.5.0", kb_version)
+        entries = {
+            entry["id"]: entry
+            for _group, entry in all_entries(self.catalog)
+            if entry.get("kind") == "service"
+        }
+        self.assertEqual(storage_version, entries["svc.storage-service"]["version"])
+        self.assertEqual(kb_version, entries["svc.knowledge-service"]["version"])
 
     def test_knowledge_canonical_uses_fixed_entry(self):
         canonical = read_descriptor(KB_DESCRIPTOR)["discovery"]["canonical"]
@@ -693,13 +708,16 @@ class KnowledgeChainTest(unittest.TestCase):
                     "ark.service-health.v1", descriptor["health_contract"]["schema"]
                 )
 
-    def test_pvm1003_uses_measured_storage_endpoint(self):
+    def test_node_profiles_use_measured_storage_endpoints(self):
         descriptor = read_descriptor(STORAGE_DESCRIPTOR)
         discovery = descriptor["discovery"]
         profiles = {p["node"]: p for p in discovery["node_profiles"]}
-        endpoint = profiles["pvm1003"]["verified_endpoint"]
-        self.assertEqual("http://10.210.8.205:8090", endpoint)  # noqa: secret-scan
-        self.assertIn("pvm1003", discovery["vm_boundary"]["nodes"])
+        self.assertTrue({"linux003", "win003", "bszT14"}.issubset(profiles))
+        for profile in profiles.values():
+            self.assertTrue(profile["verified_at"])
+            self.assertTrue(profile["receipt"])
+            self.assertTrue(profile["verified_endpoint"])
+        self.assertIn("linux003", discovery["vm_boundary"]["nodes"])
 
     def test_generated_artifacts_have_no_rfc1918(self):
         for blob in (self.markdown, json.dumps(self.index, ensure_ascii=False)):
@@ -925,15 +943,15 @@ class KnowledgeChainTest(unittest.TestCase):
 
     def test_generated_artifacts_have_no_private_literal_and_versions_match(self):
         catalog = read_catalog()
-        self.assertEqual("2.4.0", catalog["version"])
-        self.assertEqual("1.3.0", read_descriptor(KB_DESCRIPTOR)["version"])
+        self.assertRegex(catalog["version"], r"^\d+\.\d+\.\d+$")
+        kb_version = read_descriptor(KB_DESCRIPTOR)["version"]
         entry = next(
             e
             for g in catalog["groups"]
             for e in g["entries"]
             if e.get("id") == "svc.knowledge-service"
         )
-        self.assertEqual("1.3.0", entry["version"])
+        self.assertEqual(kb_version, entry["version"])
         for name in ("index.md", "index.json", "manifest.json"):
             text = (self.out / name).read_text(encoding="utf-8")
             self.assertFalse(

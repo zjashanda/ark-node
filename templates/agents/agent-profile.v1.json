@@ -1,7 +1,7 @@
 {
   "schema": "ark.agent-profile.v1",
-  "profile_version": "1.7.0",
-  "template_version": "1.7.0",
+  "profile_version": "1.8.7",
+  "template_version": "1.8.7",
   "description": "NoahsArk 智能体实例配置：既是 schema（fields），也是可复制的默认实例（default）与按角色的预设（roles）。值里不允许出现任何凭据。",
   "default": {
     "schema": "ark.agent-profile.v1",
@@ -316,7 +316,7 @@
       "gc_requires_approval": true
     },
     "compatibility": {
-      "template_version": "1.7.0",
+      "template_version": "1.8.7",
       "ark_node": ">=0.1.0",
       "skillhub_sync": ">=1.0.0",
       "asset_tools": ">=0.1.0"

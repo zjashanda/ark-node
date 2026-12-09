@@ -2,7 +2,7 @@
   "schema": "ark.storage-service.v1",
   "id": "svc.storage-service",
   "title": "Ark Storage Service（8090）",
-  "version": "1.3.0",
+  "version": "1.1.0",
   "endpoint": "http://10.11.63.24:8090",
   "host": {
     "name": "linux003",
@@ -17,13 +17,14 @@
   },
   "runtime": {
     "artifact": "ark_storage.py",
-    "artifact_sha256": "85e7ea9a489db3cd17d817264d529001b271a46eaf8203a474fba147125c6afa",
-    "unit_sha256": "d24a6ccd6c6929571de76f7e1bfa60719ce3eeda87f3e62ad2ecf9186cf99520",
-    "config_sha256": "4b787413f211dda4cebaacaf836eec4f341e72e0c6ce4c93d43f987983ec3323",
-    "evidence": "NOAH-84 节点侧执行回执与 74/74 自测（linux003，2026-11-16 09:37:45）",
-    "source_repo": "zjashanda/noahsark-storage-service",
-    "source_commit": "85b71103bcafe9cd2d1e413deb90947fd423e797",
-    "source_note": "2026-12-04 起代码已入库（私有仓库），linux003 部署目录即工作副本"
+    "artifact_sha256": "930b7793bf5fbff20834150529849934ff189a73be9b64602a4a717d73461db7",
+    "unit_sha256": "a314f6fd03dec6a0074abf53657e774ad9d2c67d5000c81cc5a4da052bd20705",
+    "config_sha256": "93ad80b095ca6d920cd49c005d5c5d0c4fb5a95bc8a746e4547b293030401480",
+    "evidence": "2026-12-09 linux003 ark-servers@397aab7 部署；健康接口 version=1.1.0；monorepo tests OK",
+    "source_repo": "zjashanda/ark-servers",
+    "source_subdir": "services/storage-8090",
+    "source_commit": "397aab78db9189a90ee57660bec2316272ed6919",
+    "source_note": "8090 源码已迁入 ark-servers 单仓；节点工作副本为 /home/administrator/ark-servers/services/storage-8090"
   },
   "legacy": {
     "port": 8080,

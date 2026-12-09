@@ -11,16 +11,20 @@
     "entry_kind": "fixed-ip",
     "bind": "0.0.0.0",
     "scope": "internal",
-    "service_dir": "/home/zhsh/workspace/services/noahsark-knowledge/",
+    "service_dir": "/home/bszheng/ark-servers/services/knowledge-8091/",
     "manage": "user systemd noahsark-knowledge，enabled + Linger=yes，Restart=on-failure",
     "address_note": "8091 使用已批准固定入口；对外生成物只写固定入口（节点侧登记）与 endpoint_ref，不复制 RFC1918 地址，不在索引里回填 IP。"
   },
   "runtime": {
-    "artifact": "arkks（canonical 源码树）",
-    "artifact_note": "线上基线 e67cd43 + 本地提交 8a48126（proposal 校验修复，仅本地、未 push）；仓库无 GitHub 远端。",
-    "source_repo": null,
-    "source_commit": "8a48126",
-    "evidence": "NOAH-103 节点侧执行回执（bszT14，2026-11-16 12:14:06）"
+    "artifact": "arkks/server.py",
+    "artifact_sha256": "729e6b5e5e445896e0bce50a476c04b71ba246472df8c2e5e9d68c6f6bca03cd",
+    "unit_sha256": "c2e101a5ba45bbc3d87c135c633fb3e937a1229daf3d417dd68881aea7506770",
+    "config_sha256": "659d6975da2722a26aef2cd93112a7de79d78ee15c52a49ac748396bce772283",
+    "artifact_note": "2026-12-09 源码已迁入 ark-servers 单仓；节点工作副本为 /home/bszheng/ark-servers/services/knowledge-8091。",
+    "source_repo": "zjashanda/ark-servers",
+    "source_subdir": "services/knowledge-8091",
+    "source_commit": "397aab78db9189a90ee57660bec2316272ed6919",
+    "evidence": "2026-12-09 bszT14 ark-servers@397aab7 部署；8091 健康 version=1.5.0，deps 全 ok；8092 自描述 version=1.5.0，upstream_version=1.5.0"
   },
   "auth": {
     "mode": "bearer",

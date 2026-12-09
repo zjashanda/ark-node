@@ -91,12 +91,12 @@ python3 templates/noahsark-index/verify-index.py --online
 {
   "id": "agent-template.template",
   "kind": "entry",
-  "title": "智能体模板正文 v1.7.0",
+  "title": "智能体模板正文 v1.8.7",
   "status": "available",
-  "version": "1.7.0",
+  "version": "1.8.7",
   "roles": ["external-reader", "coordinator"],
   "requires": ["agent-template.manifest"],
-  "oss": "noahsark/agent-template/v1.7.0/noahsark-agent-template.md",
+  "oss": "noahsark/agent-template/v1.8.7/noahsark-agent-template.md",
   "local": "templates/agents/noahsark-agent-template.md",
   "summary": "一句话说清这条是干什么的。"
 }
