@@ -378,8 +378,12 @@ def github_api_push(repo: str, branch: str, commit: str) -> str:
 
 def commit_push(note: str, version: str) -> str:
     git(ROOT, "add", "templates/noahsark-index/catalog.json")
-    git(ROOT, "-c", "user.name=bszheng", "-c", "user.email=bszheng@listenai.com",
-        "commit", "-q", "-m", f"index: {version} {note}".strip())
+    if git(ROOT, "status", "--porcelain", "--untracked-files=no", "--",
+           "templates/noahsark-index/catalog.json"):
+        git(ROOT, "-c", "user.name=bszheng", "-c", "user.email=bszheng@listenai.com",
+            "commit", "-q", "-m", f"index: {version} {note}".strip())
+    else:
+        print("  catalog already contains this release; using current HEAD")
     commit = git(ROOT, "rev-parse", "HEAD")
     last_error = ""
     try:
