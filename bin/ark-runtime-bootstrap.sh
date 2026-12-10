@@ -31,7 +31,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$check" == 1 ]]; then
-  exec "$here/ark-python.sh" --check
+  exec bash "$here/ark-python.sh" --check
 fi
 if [[ -z "$lock" ]]; then
   candidate="$root/runtime.lock.json"
@@ -311,4 +311,4 @@ target="$run_root/current.json.tmp-$$"
   printf '}\n'
 } > "$target"
 mv -f -- "$target" "$run_root/current.json"
-"$here/ark-python.sh" --check
+bash "$here/ark-python.sh" --check
