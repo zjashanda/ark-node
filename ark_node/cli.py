@@ -117,6 +117,8 @@ def build_parser() -> argparse.ArgumentParser:
     upload.add_argument("--dry-run", action="store_true")
     upload.add_argument("--out", default=None)
     upload.add_argument("--timeout", type=float, default=20.0)
+    upload.add_argument("--job-wait-seconds", type=float, default=30.0, help="wait for 8091 extraction job after upload")
+    upload.add_argument("--job-poll-seconds", type=float, default=2.0, help="poll interval while waiting for extraction job")
     upload.add_argument("--skip-capability-check", action="store_true", help="仅隔离测试使用；正式智能体禁止")
 
     bootstrap = sub.add_parser("bootstrap", help="初始化或更新本地锦衣卫 agent.md")

@@ -18,6 +18,8 @@ def upload_args(*extra: str):
     has_token_file = any(item == "--knowledge-token-file" or item.startswith("--knowledge-token-file=") for item in extra)
     if "--dry-run" not in extra and not has_token and not has_token_file:
         args.extend(["--knowledge-token", "test-knowledge-token"])
+    if "--job-wait-seconds" not in extra and not any(item.startswith("--job-wait-seconds=") for item in extra):
+        args.extend(["--job-wait-seconds", "0"])
     return cli.build_parser().parse_args(args)
 
 
@@ -157,6 +159,66 @@ class JobLookupTests(unittest.TestCase):
             result = knowledge._job_lookup("http://knowledge", "b-1")
         self.assertFalse(result["ok"])
         self.assertEqual(result["status"], "DEGRADED")
+
+
+class JobWaitTests(unittest.TestCase):
+    def test_no_job_is_retried_until_queued(self) -> None:
+        with mock.patch.object(
+            knowledge,
+            "_job_lookup",
+            side_effect=[
+                {"ok": False, "status": "NO_JOB"},
+                {"ok": True, "status": "QUEUED", "job": {"job_id": "j-1"}},
+            ],
+        ), mock.patch.object(knowledge.time, "sleep"):
+            result = knowledge._wait_for_job(
+                "http://knowledge", "b-1", wait_seconds=0.05, poll_seconds=0.01
+            )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "QUEUED")
+        self.assertEqual(result["attempts"], 2)
+
+    def test_auth_failure_is_not_retried(self) -> None:
+        with mock.patch.object(
+            knowledge,
+            "_job_lookup",
+            return_value={"ok": False, "status": "BLOCKED_KB_AUTH"},
+        ) as lookup, mock.patch.object(knowledge.time, "sleep") as sleep:
+            result = knowledge._wait_for_job(
+                "http://knowledge", "b-1", wait_seconds=30, poll_seconds=2
+            )
+        self.assertEqual(result["status"], "BLOCKED_KB_AUTH")
+        self.assertEqual(lookup.call_count, 1)
+        sleep.assert_not_called()
+
+    def test_no_job_after_budget_is_timeout(self) -> None:
+        with mock.patch.object(
+            knowledge, "_job_lookup", return_value={"ok": False, "status": "NO_JOB"}
+        ), mock.patch.object(knowledge.time, "sleep"):
+            result = knowledge._wait_for_job(
+                "http://knowledge", "b-1", wait_seconds=0.01, poll_seconds=0.01
+            )
+        self.assertEqual(result["status"], "NO_JOB")
+        self.assertGreaterEqual(result["attempts"], 1)
+        self.assertIn("elapsed_ms", result)
+
+
+class UploadPreflightTests(unittest.TestCase):
+    def test_invalid_topic_fails_before_uploader(self) -> None:
+        args = upload_args("--topic", "Bad.Topic", "--dry-run")
+        with mock.patch.object(knowledge, "_find_uploader", side_effect=AssertionError("uploader called")):
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge.upload(args)
+        self.assertEqual(caught.exception.code, "INVALID_TOPIC_SLUG")
+        self.assertEqual(caught.exception.stage, "preflight")
+
+    def test_invalid_subject_key_fails_before_uploader(self) -> None:
+        args = upload_args("--subject-key", "bad/key", "--dry-run")
+        with mock.patch.object(knowledge, "_find_uploader", side_effect=AssertionError("uploader called")):
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge.upload(args)
+        self.assertEqual(caught.exception.code, "INVALID_SUBJECT_KEY")
+        self.assertEqual(caught.exception.stage, "preflight")
 
 
 class UploadFlowTests(unittest.TestCase):
@@ -313,6 +375,28 @@ class UploadFlowTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["state"], "PARTIAL")
         self.assertEqual(result["code"], "EXTRACTION_JOB_NOT_FOUND")
+
+    def test_out_receipt_contains_job_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sample = root / "sample.md"
+            sample.write_text("sample", encoding="utf-8")
+            out = root / "receipts" / "upload.json"
+            args = upload_args("--root", tmp, "--file", str(sample), "--out", str(out))
+            receipt = {"ok": True, "batch_id": "b-1", "group_id": "g-1"}
+            job = {"ok": True, "status": "QUEUED", "job": {"job_id": "j-1"}, "attempts": 1, "elapsed_ms": 12}
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                    mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                    mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(receipt), "")), \
+                    mock.patch.object(knowledge, "_wait_for_job", return_value=job):
+                code = knowledge.run(args)
+            self.assertEqual(code, 0)
+            data = json.loads(out.read_text(encoding="utf-8"))
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["extraction_job_id"], "j-1")
+            self.assertEqual(data["job_state"], "QUEUED")
+            self.assertIn("job_wait_elapsed_ms", data)
 
     def test_runtime_blocker_is_not_swallowed(self) -> None:
         args = upload_args("--file", "sample.md")

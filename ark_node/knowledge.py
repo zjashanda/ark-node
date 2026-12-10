@@ -11,8 +11,11 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
+import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -35,6 +38,11 @@ NA_RUN = "NA-RUN-ID-NOT-APPLICABLE"
 NA_TOPIC = "general"
 NA_IP = "NA-DECLARED-IP-NOT-PROVIDED"
 NA_SOURCE_KIND = "execution-evidence"
+TOPIC_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+){0,11}$")
+SUBJECT_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+JOB_WAIT_SECONDS_DEFAULT = 30.0
+JOB_POLL_SECONDS_DEFAULT = 2.0
+JOB_POLL_SECONDS_MIN = 0.05
 
 
 class KnowledgeError(RuntimeError):
@@ -228,6 +236,63 @@ def _job_lookup(
     return {"ok": False, "status": "NO_JOB", "http_status": status, "payload": payload}
 
 
+def _wait_for_job(
+    knowledge_api: str,
+    batch_id: str,
+    timeout: float = 15.0,
+    token: str = "",
+    wait_seconds: float = JOB_WAIT_SECONDS_DEFAULT,
+    poll_seconds: float = JOB_POLL_SECONDS_DEFAULT,
+) -> dict[str, Any]:
+    """Poll for an extraction job with a bounded budget.
+
+    Only ``NO_JOB`` is retried.  Auth and degraded-service responses return
+    immediately so a bad token or unavailable 8091 is not hidden by retries.
+    """
+    started = time.monotonic()
+    attempts = 0
+    budget = max(0.0, float(wait_seconds))
+    interval = max(JOB_POLL_SECONDS_MIN, float(poll_seconds))
+    while True:
+        attempts += 1
+        job = _job_lookup(knowledge_api, batch_id, timeout, token=token)
+        status = str(job.get("status") or "")
+        if job.get("ok") or status != "NO_JOB":
+            job["attempts"] = attempts
+            job["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+            return job
+        elapsed = time.monotonic() - started
+        remaining = budget - elapsed
+        if remaining <= 0:
+            job["attempts"] = attempts
+            job["elapsed_ms"] = int(elapsed * 1000)
+            job["wait_seconds"] = budget
+            job["poll_seconds"] = interval
+            return job
+        time.sleep(min(interval, remaining))
+
+
+def _validate_upload_identity(args: argparse.Namespace) -> tuple[str, str]:
+    """Validate caller-controlled identity fields before any network call."""
+    topic = str(getattr(args, "topic", None) or NA_TOPIC).strip().lower()
+    if not TOPIC_RE.fullmatch(topic):
+        raise KnowledgeError(
+            "INVALID_TOPIC_SLUG",
+            "topic must be a lowercase slug using letters, digits and hyphens (max 128 chars)",
+            "preflight",
+            {"value": topic, "pattern": TOPIC_RE.pattern},
+        )
+    subject_key = str(getattr(args, "subject_key", "") or "").strip()
+    if subject_key and not SUBJECT_KEY_RE.fullmatch(subject_key):
+        raise KnowledgeError(
+            "INVALID_SUBJECT_KEY",
+            "subject_key contains unsupported characters",
+            "preflight",
+            {"value": subject_key, "pattern": SUBJECT_KEY_RE.pattern},
+        )
+    return topic, subject_key
+
+
 def _parse_upload_output(stdout: str, stderr: str) -> dict[str, Any]:
     text = (stdout or "").strip()
     if not text:
@@ -271,6 +336,7 @@ def _relative_upload_paths(root: Path, files: list[str]) -> list[str]:
 
 def upload(args: argparse.Namespace) -> dict[str, Any]:
     """执行一次 batch/seal 上传，并回读 job；返回机器可读回执。"""
+    topic, subject_key = _validate_upload_identity(args)
     uploader = _find_uploader()
     node = str(getattr(args, "node", None) or "").strip() or identity.resolve()["node_id"]
     storage_api = str(getattr(args, "api", None) or DEFAULT_STORAGE_API).rstrip("/")
@@ -289,12 +355,14 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         capability_receipt = capability(storage_api, knowledge_api, float(getattr(args, "timeout", 20.0)))
     root = Path(getattr(args, "root", ".")).expanduser().resolve()
     files = _relative_upload_paths(root, list(getattr(args, "files", None) or []))
+    out_path = Path(args.out).expanduser() if getattr(args, "out", None) else None
+    uploader_out: Path | None = None
     cmd = [sys.executable, str(uploader)]
     mappings = [
         ("--api", storage_api), ("--node", node), ("--workspace", getattr(args, "workspace", None) or NA_WORKSPACE),
         ("--task", getattr(args, "task", None) or NA_TASK), ("--run", getattr(args, "run", None) or NA_RUN),
-        ("--topic", getattr(args, "topic", None) or NA_TOPIC), ("--scope-type", getattr(args, "scope_type", None) or "RUN"),
-        ("--subject-key", getattr(args, "subject_key", "") or ""), ("--agent-id", getattr(args, "agent_id", "") or ""),
+        ("--topic", topic), ("--scope-type", getattr(args, "scope_type", None) or "RUN"),
+        ("--subject-key", subject_key), ("--agent-id", getattr(args, "agent_id", "") or ""),
         ("--session-id", getattr(args, "session_id", "") or ""), ("--actor-type", getattr(args, "actor_type", "") or ""),
         ("--ip", getattr(args, "ip", None) or NA_IP), ("--source-kind", getattr(args, "source_kind", None) or NA_SOURCE_KIND),
         ("--base-commit", getattr(args, "base_commit", "") or ""), ("--base-version", getattr(args, "base_version", "") or ""),
@@ -313,9 +381,18 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         cmd.extend(["--file", item])
     if getattr(args, "dry_run", False):
         cmd.append("--dry-run")
-    if getattr(args, "out", None):
-        cmd.extend(["--out", str(Path(args.out).expanduser())])
+    if out_path is not None and not getattr(args, "dry_run", False):
+        temp_dir = out_path.parent if out_path.parent.exists() else root
+        fd, temp_name = tempfile.mkstemp(prefix=".ark-node-upload-", suffix=".json", dir=str(temp_dir))
+        os.close(fd)
+        uploader_out = Path(temp_name)
+        cmd.extend(["--out", str(uploader_out)])
     rc, stdout, stderr = util.run_cmd(cmd, timeout=float(getattr(args, "timeout", 120.0) * 6), cwd=str(root))
+    if uploader_out is not None:
+        try:
+            uploader_out.unlink()
+        except OSError:
+            pass
     if rc != 0:
         raise KnowledgeError("UPLOAD_FAILED", util.redact((stderr or stdout).strip())[:1500], "upload")
     receipt = _parse_upload_output(stdout, stderr)
@@ -331,28 +408,51 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     if dry_run:
         result["state"] = "DRY_RUN"
         result["manifest_preview"] = receipt
+        if out_path is not None:
+            util.atomic_write_json(out_path, result)
         return result
     batch_id = str(receipt.get("batch_id") or "").strip()
     if not batch_id:
         raise KnowledgeError("UPLOAD_RECEIPT_INCOMPLETE", "上传回执缺少 batch_id", "upload", receipt)
-    job = _job_lookup(
+    job = _wait_for_job(
         knowledge_api,
         batch_id,
         float(getattr(args, "timeout", 20.0)),
         token=knowledge_token,
+        wait_seconds=float(getattr(args, "job_wait_seconds", JOB_WAIT_SECONDS_DEFAULT)),
+        poll_seconds=float(getattr(args, "job_poll_seconds", JOB_POLL_SECONDS_DEFAULT)),
     )
     result["extraction_job"] = job
+    result["job_state"] = job.get("status")
+    result["job_wait_elapsed_ms"] = job.get("elapsed_ms", 0)
+    result["job_wait_attempts"] = job.get("attempts", 0)
+    job_data = job.get("job") if isinstance(job.get("job"), dict) else {}
+    if job_data.get("job_id"):
+        result["extraction_job_id"] = job_data["job_id"]
     if not job.get("ok"):
         result["ok"] = False
         result["state"] = "PARTIAL"
         job_status = str(job.get("status") or "")
-        result["code"] = "BLOCKED_KB_AUTH" if job_status == "BLOCKED_KB_AUTH" else "EXTRACTION_JOB_NOT_FOUND"
+        if job_status == "BLOCKED_KB_AUTH":
+            result["code"] = "BLOCKED_KB_AUTH"
+        elif job_status == "DEGRADED":
+            result["code"] = "EXTRACTION_JOB_QUERY_DEGRADED"
+        elif float(getattr(args, "job_wait_seconds", JOB_WAIT_SECONDS_DEFAULT)) > 0:
+            result["code"] = "EXTRACTION_JOB_TIMEOUT"
+        else:
+            result["code"] = "EXTRACTION_JOB_NOT_FOUND"
         result["message_zh"] = "文件已上传并封存，但 8091 未找到 extraction job；不能宣称已进入提炼。"
     else:
         result["state"] = "QUEUED"
     if result.get("code") == "BLOCKED_KB_AUTH":
         result["message_zh"] = "\u6587\u4ef6\u5df2\u4e0a\u4f20\u5e76\u5c01\u5b58\uff0c\u4f46 8091 \u56de\u8bfb\u9274\u6743\u5931\u8d25\uff1b\u8bf7\u914d\u7f6e\u53ea\u8bfb token\uff0c\u4e0d\u80fd\u5ba3\u79f0\u5df2\u8fdb\u5165\u63d0\u70bc\u3002"
     return result
+
+
+def _write_receipt_if_requested(args: argparse.Namespace, result: dict[str, Any]) -> None:
+    if not getattr(args, "out", None):
+        return
+    util.atomic_write_json(Path(args.out).expanduser(), result)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -363,10 +463,14 @@ def run(args: argparse.Namespace) -> int:
         result = upload(args)
     except KnowledgeError as exc:
         result = exc.as_dict()
+        _write_receipt_if_requested(args, result)
         util.emit(result)
         return util.EXIT_FAIL
     except Exception as exc:  # noqa: BLE001
-        util.emit({"ok": False, "code": "UPLOAD_UNHANDLED", "detail": util.redact(str(exc))})
+        result = {"ok": False, "code": "UPLOAD_UNHANDLED", "detail": util.redact(str(exc))}
+        _write_receipt_if_requested(args, result)
+        util.emit(result)
         return util.EXIT_FAIL
+    _write_receipt_if_requested(args, result)
     util.emit(result)
     return util.EXIT_OK if result.get("ok") else util.EXIT_FAIL
