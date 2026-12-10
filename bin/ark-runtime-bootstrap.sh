@@ -182,11 +182,22 @@ python_series="$(printf '%s' "$python_version" | cut -d. -f1-2)"
 [[ -n "$python_series" ]] || fail '无法从 python_version 推导 Python 系列'
 python_root="$run_root/python/$python_series/$run_version"
 
-if [[ "$force" == 1 && -d "$python_root" ]]; then
-  rm -rf -- "$python_root"
+layout_marker="$python_root/.ark-runtime-layout.json"
+layout_valid=0
+if [[ -d "$python_root" && -f "$layout_marker" ]]; then
+  if grep -Eq '"schema"[[:space:]]*:[[:space:]]*"ark\.runtime\.layout\.v1"' "$layout_marker" \
+    && grep -Fq "\"runtime_version\": \"$run_version\"" "$layout_marker" \
+    && grep -Fq "\"artifact_sha256\": \"$sha\"" "$layout_marker"; then
+    layout_valid=1
+    if grep -Eq '"wheelhouse"[[:space:]]*:[[:space:]]*true' "$layout_marker" \
+      && [[ ! -d "$python_root/wheelhouse" ]]; then
+      layout_valid=0
+    fi
+  fi
 fi
 
-if [[ ! -d "$python_root" ]]; then
+if [[ "$force" == 1 || "$layout_valid" != 1 ]]; then
+  rm -rf -- "$python_root"
   tmp="$(mktemp -d "$cache/.extract-XXXXXX")"
   tar -tzf "$archive" > "$cache/.tar-list-$$" || fail '读取 tar 目录失败'
   if grep -Eq '(^/|(^|/)\.\.(/|$))' "$cache/.tar-list-$$"; then
@@ -228,6 +239,18 @@ if [[ ! -d "$python_root" ]]; then
   if [[ "$source" == "$tmp" ]]; then
     tmp=""
   fi
+  wheelhouse_flag=false
+  if [[ -d "$python_root/wheelhouse" ]]; then
+    wheelhouse_flag=true
+  fi
+  cat > "$python_root/.ark-runtime-layout.json" <<EOF
+{
+  "schema": "ark.runtime.layout.v1",
+  "runtime_version": "$run_version",
+  "artifact_sha256": "$sha",
+  "wheelhouse": $wheelhouse_flag
+}
+EOF
 fi
 
 python="$python_root/${python_rel:-bin/python3}"
@@ -253,9 +276,8 @@ fi
 
 pip_args=(-m pip install --disable-pip-version-check -r "$requirements")
 if [[ -d "$python_root/wheelhouse" ]]; then
-  pip_args+=(--find-links "$python_root/wheelhouse")
-fi
-if [[ "$offline" == 1 ]]; then
+  pip_args+=(--find-links "$python_root/wheelhouse" --no-index)
+elif [[ "$offline" == 1 ]]; then
   pip_args+=(--no-index)
 fi
 PIP_DISABLE_PIP_VERSION_CHECK=1 "$venv_python" "${pip_args[@]}" \

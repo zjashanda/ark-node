@@ -31,7 +31,9 @@ from . import identity, util
 SCHEMA_LOCK = "ark.runtime.lock.v1"
 SCHEMA_CURRENT = "ark.runtime.current.v1"
 SCHEMA_CHECK = "ark.runtime-check.v1"
+SCHEMA_LAYOUT = "ark.runtime.layout.v1"
 MIN_PYTHON = "3.10.0"
+LAYOUT_MARKER = ".ark-runtime-layout.json"
 
 CODE_UPGRADE = "RUNTIME_UPGRADE_REQUIRED"
 CODE_UNAVAILABLE = "BLOCKED_RUNTIME_UNAVAILABLE"
@@ -153,6 +155,40 @@ def _version_tuple(text: str) -> tuple[int, int, int]:
 
 def _sha256_file(path: Path) -> str:
     return util.sha256_file(path)
+
+
+def _layout_marker_path(root: Path) -> Path:
+    return root / LAYOUT_MARKER
+
+
+def _layout_complete(root: Path, artifact_sha: str, runtime_version: str) -> bool:
+    """Return True only when the extracted runtime directory is the exact artifact."""
+    marker = _layout_marker_path(root)
+    if not root.is_dir() or not marker.is_file():
+        return False
+    try:
+        payload = util.read_json(marker)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(payload, dict) or payload.get("schema") != SCHEMA_LAYOUT:
+        return False
+    if str(payload.get("artifact_sha256") or "").lower() != artifact_sha.lower():
+        return False
+    if str(payload.get("runtime_version") or "") != runtime_version:
+        return False
+    if bool(payload.get("wheelhouse")) and not (root / "wheelhouse").is_dir():
+        return False
+    return True
+
+
+def _write_layout_marker(root: Path, artifact_sha: str, runtime_version: str) -> None:
+    payload = {
+        "schema": SCHEMA_LAYOUT,
+        "runtime_version": runtime_version,
+        "artifact_sha256": artifact_sha.lower(),
+        "wheelhouse": (root / "wheelhouse").is_dir(),
+    }
+    util.atomic_write_json(_layout_marker_path(root), payload, 0o600)
 
 
 def _current_path(root: Path) -> Path:
@@ -448,9 +484,11 @@ def _create_venv(python: Path, venv: Path, force: bool = False) -> Path:
 def _install_requirements(python: Path, requirements: Path, offline: bool = False,
                           timeout: float = 600.0, find_links: Optional[Path] = None) -> None:
     args = ["-m", "pip", "install", "--disable-pip-version-check", "-r", str(requirements)]
-    if find_links is not None and find_links.is_dir():
+    has_wheelhouse = find_links is not None and find_links.is_dir()
+    if has_wheelhouse:
         args.extend(["--find-links", str(find_links)])
-    if offline:
+    # A bundled wheelhouse is the zero-install contract; never fall through to PyPI.
+    if offline or has_wheelhouse:
         args.extend(["--no-index"])
     rc, out, err = _run_python(python, args, timeout=timeout)
     if rc != 0:
@@ -481,10 +519,13 @@ def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, require
         raise ArkRuntimeError(CODE_LOCK, f"依赖锁不存在：{req}", "manifest")
     if expected_req_sha and req_sha != expected_req_sha:
         raise ArkRuntimeError(CODE_LOCK, "requirements/runtime.lock SHA-256 与清单不一致", "manifest")
+    run_version = str(manifest.get("runtime_version") or f"{python_version}-{artifact_sha[:12]}")
+    python_series = ".".join(python_version.split(".")[:2]) or "3.10"
+    python_root = run_root / "python" / python_series / run_version
     current = read_current(run_root)
     if current and not force:
         check = _check_runtime(run_root, manifest, base, requirements, skip_pip=False)
-        if check.get("ok"):
+        if check.get("ok") and _layout_complete(python_root, artifact_sha, run_version):
             return {**check, "reused": True, "manifest": source_text, "requirements": str(req)}
     cache = run_root / "cache" / "runtime"
     cache.mkdir(parents=True, exist_ok=True)
@@ -497,15 +538,13 @@ def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, require
         _download(artifact_uri, archive, expected_bytes, artifact_sha, timeout=timeout)
     else:
         archive = archive
-    run_version = str(manifest.get("runtime_version") or f"{python_version}-{artifact_sha[:12]}")
-    python_series = ".".join(python_version.split(".")[:2]) or "3.10"
-    python_root = run_root / "python" / python_series / run_version
     stamp = f"{os.getpid()}-{util.now_stamp()}"
     temp_dir = run_root / "cache" / f".extract-{stamp}"
     try:
-        if force and python_root.exists():
-            shutil.rmtree(python_root)
-        if not python_root.is_dir() or force:
+        needs_extract = force or not _layout_complete(python_root, artifact_sha, run_version)
+        if needs_extract:
+            if python_root.exists():
+                shutil.rmtree(python_root)
             temp_dir.mkdir(parents=True, exist_ok=False)
             _extract(archive, temp_dir)
             archive_root = str(entry.get("archive_root") or "").strip()
@@ -516,6 +555,7 @@ def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, require
             if python_root.exists():
                 shutil.rmtree(python_root)
             os.replace(extracted, python_root)
+            _write_layout_marker(python_root, artifact_sha, run_version)
         python = _find_python(python_root, entry)
         _prepare_embeddable(python)
         venv = run_root / "venvs" / "noahsark"

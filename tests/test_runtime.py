@@ -163,5 +163,100 @@ class RuntimeContractTests(unittest.TestCase):
             self.assertEqual(result["code"], "OK")
 
 
+    def test_layout_marker_rejects_missing_or_incomplete_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "runtime"
+            root.mkdir()
+            (root / "wheelhouse").mkdir()
+            artifact = "a" * 64
+            runtime._write_layout_marker(root, artifact, "runtime-x")
+            self.assertTrue(runtime._layout_complete(root, artifact, "runtime-x"))
+            self.assertFalse(runtime._layout_complete(root, "b" * 64, "runtime-x"))
+            self.assertFalse(runtime._layout_complete(root, artifact, "runtime-y"))
+            (root / "wheelhouse").rmdir()
+            self.assertFalse(runtime._layout_complete(root, artifact, "runtime-x"))
+
+    def test_layout_marker_missing_invalidates_half_built_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "runtime"
+            root.mkdir()
+            self.assertFalse(runtime._layout_complete(root, "a" * 64, "runtime-x"))
+
+    def test_install_requirements_forces_no_index_with_wheelhouse(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wheelhouse = root / "wheelhouse"
+            wheelhouse.mkdir()
+            requirements = root / "runtime.lock"
+            requirements.write_text("", encoding="ascii")
+            calls = []
+
+            def fake(*args, **kwargs):
+                calls.append(args[1])
+                return 0, "", ""
+
+            with mock.patch.object(runtime, "_run_python", side_effect=fake):
+                runtime._install_requirements(
+                    Path("python"), requirements, offline=False, find_links=wheelhouse,
+                )
+            self.assertIn("--find-links", calls[0])
+            self.assertIn("--no-index", calls[0])
+
+    def test_install_requirements_allows_index_without_wheelhouse(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            requirements = root / "runtime.lock"
+            requirements.write_text("", encoding="ascii")
+            calls = []
+
+            def fake(*args, **kwargs):
+                calls.append(args[1])
+                return 0, "", ""
+
+            with mock.patch.object(runtime, "_run_python", side_effect=fake):
+                runtime._install_requirements(
+                    Path("python"), requirements, offline=False, find_links=None,
+                )
+            self.assertNotIn("--no-index", calls[0])
+
+    def test_bootstrap_does_not_reuse_incomplete_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            requirements = root / "runtime.lock"
+            requirements.write_text("", encoding="ascii")
+            digest = hashlib.sha256(requirements.read_bytes()).hexdigest()
+            artifact_sha = "a" * 64
+            manifest = {
+                "schema": runtime.SCHEMA_LOCK,
+                "runtime_version": "runtime-x",
+                "requirements": {"path": str(requirements), "sha256": digest},
+                "platforms": {
+                    "windows-x86_64": {
+                        "python_version": "3.10.11",
+                        "artifact": {
+                            "uri": "https://example.invalid/runtime.zip",
+                            "sha256": artifact_sha,
+                            "bytes": 1,
+                        },
+                        "python_rel": "python.exe",
+                    }
+                },
+            }
+            manifest_path = root / "runtime.lock.json"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            (root / "current.json").write_text(json.dumps({
+                "schema": runtime.SCHEMA_CURRENT,
+                "runtime_version": "runtime-x",
+                "venv_python": sys.executable,
+                "requirements_sha256": digest,
+                "source": "portable",
+            }), encoding="utf-8")
+            with mock.patch.object(runtime, "_check_runtime", return_value={"ok": True}), \
+                    mock.patch.object(runtime, "_layout_complete", return_value=False):
+                with self.assertRaises(runtime.ArkRuntimeError) as caught:
+                    runtime.bootstrap(source=str(manifest_path), root=root, offline=True)
+            self.assertEqual(caught.exception.code, runtime.CODE_UNAVAILABLE)
+
+
 if __name__ == "__main__":
     unittest.main()

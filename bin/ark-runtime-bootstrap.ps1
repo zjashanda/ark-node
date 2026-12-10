@@ -30,6 +30,21 @@ function Resolve-Root([string]$Value) {
 function Sha256([string]$Path) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
 }
+function Test-RuntimeLayout([string]$Root, [string]$Sha, [string]$Version) {
+    $marker = Join-Path $Root '.ark-runtime-layout.json'
+    if (-not (Test-Path -LiteralPath $Root -PathType Container)) { return $false }
+    if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { return $false }
+    try {
+        $layout = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($layout.schema -ne 'ark.runtime.layout.v1') { return $false }
+        if ([string]$layout.runtime_version -ne $Version) { return $false }
+        if ([string]$layout.artifact_sha256 -ne $Sha.ToLowerInvariant()) { return $false }
+        if ($layout.wheelhouse -and -not (Test-Path -LiteralPath (Join-Path $Root 'wheelhouse') -PathType Container)) { return $false }
+        return $true
+    } catch {
+        return $false
+    }
+}
 
 $repoRoot = $PSScriptRoot
 for ($i = 0; $i -lt 6; $i++) {
@@ -75,13 +90,17 @@ if ($manifest.requirements.sha256 -and $reqSha -ne $manifest.requirements.sha256
     Fail 'RUNTIME_LOCK_MISMATCH' 'requirements/runtime.lock SHA-256 与清单不一致' 'manifest'
 }
 $runVersion = [string]$manifest.runtime_version
+$pythonSeries = (([string]$entry.python_version -split '\.')[0..1] -join '.')
+if (-not $pythonSeries) { $pythonSeries = '3.10' }
+$pythonRoot = Join-Path $runRoot ('python\' + $pythonSeries + '\' + $runVersion)
 if ((Test-Path -LiteralPath $currentPath -PathType Leaf) -and -not $Force) {
     $probeRaw = & (Join-Path $PSScriptRoot 'ark-python.ps1') --check 2>$null
     if ($LASTEXITCODE -eq 0) {
         try {
             $probeObj = ($probeRaw | Out-String) | ConvertFrom-Json
             if ($probeObj.runtime_version -eq $runVersion -and
-                [string]$probeObj.requirements_sha256 -eq $reqSha) {
+                [string]$probeObj.requirements_sha256 -eq $reqSha -and
+                (Test-RuntimeLayout $pythonRoot $artifact.sha256 $runVersion)) {
                 $probeRaw | Out-String | ForEach-Object { $_.TrimEnd() }
                 exit 0
             }
@@ -116,13 +135,12 @@ if ((Sha256 $archive) -ne $artifact.sha256.ToLowerInvariant()) {
     Fail 'RUNTIME_ARTIFACT_SHA_MISMATCH' '运行时 SHA-256 与清单不一致' 'verify'
 }
 
-$pythonSeries = (([string]$entry.python_version -split '\.')[0..1] -join '.')
-if (-not $pythonSeries) { $pythonSeries = '3.10' }
-$pythonRoot = Join-Path $runRoot ('python\' + $pythonSeries + '\' + $runVersion)
 $stamp = "$PID-" + (Get-Date -Format 'yyyyMMdd-HHmmss')
 $extract = Join-Path $cache ('.extract-' + $stamp)
-if ($Force -and (Test-Path -LiteralPath $pythonRoot)) { Remove-Item -LiteralPath $pythonRoot -Recurse -Force }
-if (-not (Test-Path -LiteralPath $pythonRoot -PathType Container)) {
+$layoutMarker = Join-Path $pythonRoot '.ark-runtime-layout.json'
+$layoutValid = Test-RuntimeLayout $pythonRoot $artifact.sha256 $runVersion
+if ($Force -or -not $layoutValid) {
+    if (Test-Path -LiteralPath $pythonRoot) { Remove-Item -LiteralPath $pythonRoot -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $extract | Out-Null
     try {
         Expand-Archive -LiteralPath $archive -DestinationPath $extract -Force
@@ -131,6 +149,13 @@ if (-not (Test-Path -LiteralPath $pythonRoot -PathType Container)) {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $pythonRoot) | Out-Null
         if (Test-Path -LiteralPath $pythonRoot) { Remove-Item -LiteralPath $pythonRoot -Recurse -Force }
         Move-Item -LiteralPath $source -Destination $pythonRoot
+        $layoutPayload = [ordered]@{
+            schema = 'ark.runtime.layout.v1'
+            runtime_version = $runVersion
+            artifact_sha256 = $artifact.sha256.ToLowerInvariant()
+            wheelhouse = [bool](Test-Path -LiteralPath (Join-Path $pythonRoot 'wheelhouse') -PathType Container)
+        }
+        [IO.File]::WriteAllText($layoutMarker, ($layoutPayload | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
     } catch {
         Fail 'RUNTIME_ARTIFACT_SHA_MISMATCH' "解压运行时失败：$($_.Exception.Message)" 'extract'
     } finally {
@@ -158,9 +183,9 @@ if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf) -or $Force) {
 $pipArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', $Requirements)
 $wheelhouse = Join-Path $pythonRoot 'wheelhouse'
 if (Test-Path -LiteralPath $wheelhouse -PathType Container) {
-    $pipArgs += @('--find-links', $wheelhouse)
+    $pipArgs += @('--find-links', $wheelhouse, '--no-index')
 }
-if ($Offline) { $pipArgs += '--no-index' }
+elseif ($Offline) { $pipArgs += '--no-index' }
 & $venvPython @pipArgs
 if ($LASTEXITCODE -ne 0) { Fail 'RUNTIME_LOCK_MISMATCH' '安装依赖失败' 'dependencies' }
 
