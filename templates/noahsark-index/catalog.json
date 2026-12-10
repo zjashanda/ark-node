@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.9.7",
+  "version": "2.9.8",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
@@ -53,7 +53,7 @@
     "schema": "ark.agent-instruction-sync.v1",
     "status": "available",
     "protocol_version": "v3-contract-1.1",
-    "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.3/manifest.json",
+    "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.4/manifest.json",
     "enforce": true,
     "preserve_markers": [
       "L1_ROLE",
@@ -101,7 +101,7 @@
     "NoahsArk 是闭环平台，不是单个 Skill：任务拆解、真机执行、证据归档、知识沉淀与下一次复用由一组 Skill 与节点协作完成。",
     "Multica 负责任务与运行载体（Issue、Run、评审、评论、唤醒）；NoahsArk 负责运行规范与能力集合（目录、门禁、证据、知识、服务）。平台记录任务，NoahsArk 规定任务怎么做、证据放哪、知识怎么沉淀。",
     "Git 仓库是唯一真源；OSS 上的 noahsark/ 目录只是对外分发副本，本页由 ark-node 的 templates/noahsark-index 生成，不手工维护。",
-    "三层职责固定：ark-kb 是唯一审核知识真源；8091 Knowledge Service 是在线查询与 proposal 入口；8090 Ark Storage Service 与 1006 存放原始证据、资产与备份。",
+    "三层职责固定：ark-kb 是唯一审核知识真源；8091 Knowledge Service 是在线查询与 knowledge upload 任务跟踪入口；8090 Ark Storage Service 与 1006 存放原始证据、资产与备份。",
     "入口地址永久不变：外部工作区只记 noahsark/index.md，其余内容按本页入口进入，不需要理解内部仓库与节点结构。",
     "本页不含 token、私钥、口令或内网地址字面量；服务发现以 descriptor 的 discovery.canonical 为准：entry_kind=node-name 写可解析节点名，entry_kind=fixed-ip 写已批准固定入口；固定入口字面量只允许存在于 descriptor，生成物与公开对象一律剥离。",
     "服务发现是机器可读契约：services/*.json 的 discovery 给出 canonical、节点 profile、解析顺序与 VM 边界；索引只渲染公开字段，fixed-ip 服务用 endpoint_ref 指针代替地址。"
@@ -111,13 +111,13 @@
       "id": "ark-kb",
       "title": "ark-kb（Git 唯一审核知识真源）",
       "responsibility": "保存审核通过的结构化知识与索引（entries/、index/、registry/）；条目带证据引用、SHA-256 与适用范围；写入只走提交流程。",
-      "not_responsible": "不存原始证据本体；不提供在线查询；pending proposal 不在其中，也不算可用知识。",
+      "not_responsible": "不存原始证据本体；不提供在线查询；未审核候选不在其中，也不算可用知识。",
       "gate": "审核后才 active；pending 只能当线索。"
     },
     {
       "id": "svc.knowledge-service",
-      "title": "8091 Knowledge Service（在线查询与 proposal 入口）",
-      "responsibility": "在线检索 ark-kb 与 kb.sqlite；接收 proposal 进 outbox；给出 source_commit / indexed_commit / freshness；定时增量索引。",
+      "title": "8091 Knowledge Service（在线查询与上传任务跟踪入口）",
+      "responsibility": "在线检索 ark-kb 与 kb.sqlite；读取 8090 batch/seal 快照，创建并跟踪 extraction job、候选、审核与入库状态；给出 source_commit / indexed_commit / freshness；定时增量索引。",
       "not_responsible": "不替代 ark-kb，不是真源；不把 pending 当 active；不保存原始大文件与音频本体。",
       "gate": "freshness=stale 时按降级处理，高风险任务阻塞。"
     },
@@ -196,11 +196,11 @@
       "artifact": "receipt（evidence_ref 三项 + request_id）"
     },
     {
-      "id": "kb.proposal",
-      "step": "4. 提交 proposal",
+      "id": "kb.upload",
+      "step": "4. 上传知识包",
       "actor": "执行 Agent",
-      "detail": "执行 Agent 向 8091 POST /v1/proposals 提交草稿：局域网内可匿名创建 pending，必须带 provenance（issue/run/agent/node）、evidence（uri/bytes/sha256）、request_id 与 idempotency_key；201 新建、200 幂等；不直接改 ark-kb。",
-      "artifact": "proposal_id（prop-<sha256(draft)[:16]>）+ 状态 pending"
+      "detail": "执行 Agent 只调用 `ark-node knowledge upload`：先与 8090 `/storage/v1/capabilities`、8091 `/v1/capabilities` 握手，确认 knowledge_upload_protocol=2.0.0；再走 knowledge-groups/blob/batch/seal，并回读 extraction job。旧 POST /v1/proposals、direct candidate 与 objects 新写入均已退役。",
+      "artifact": "batch_id + trace_id + snapshot_id + extraction_job_id + state"
     },
     {
       "id": "kb.review",
@@ -271,7 +271,7 @@
     },
     {
       "gate": "写链路证据",
-      "rule": "健康 200 只代表可读；写链路必须 evidence_ref 三项 + proposal 回执 + source/indexed 追平，缺一即失败。",
+      "rule": "健康 200 只代表可读；写链路必须 batch/seal + snapshot + extraction job 回执 + source/indexed 追平，缺一即失败。",
       "failure": "EVIDENCE_GAP / STALE_INDEX"
     },
     {
@@ -286,8 +286,8 @@
     },
     {
       "gate": "只读公开边界",
-      "rule": "8091 只读接口匿名开放，匿名可创建 pending proposal；审核/入库/sync/admin 仍鉴权，匿名可读不等于可写。",
-      "failure": "BLOCKED_KB_ANON_READ / BLOCKED_KB_ANON_PROPOSAL"
+      "rule": "8091 只读接口匿名开放；旧 proposal 新写入已退役，知识写入只走 ark-node knowledge upload，审核/入库/sync/admin 仍鉴权。",
+      "failure": "BLOCKED_KB_ANON_READ / BLOCKED_KB_UPLOAD_JOB"
     }
   ],
   "security": [
@@ -298,10 +298,10 @@
     "敏感文本不进公共 TTS 库；需要项目或权限 scope 与保留策略。",
     "审计日志不记录 Authorization 与请求体；token 存储只保留 SHA-256。",
     "错误、失败、阻塞必须如实标注；不得把代码测试通过写成真机验证通过。",
-    "写链路是否可用不看健康码：8090 看上传+回读 SHA，8091 看 proposal_id 与 source/indexed 追平；把 200 当写通按 EVIDENCE_GAP 处理。",
+    "写链路是否可用不看健康码：8090 看上传+回读 SHA，8091 看 batch_id、extraction_job_id 与 candidate/review/entry trace 追平；把 200 当写通按 EVIDENCE_GAP 处理。",
     "token 按节点专用，只落 0600 文件（Windows 仅当前用户 ACL）或环境变量；轮换先于共享，吊销即时生效。",
     "8091 只读接口匿名开放：公开响应只含已审核 active 知识，不得含 token、凭据、服务端绝对路径、个人敏感信息或 pending 正文；写接口无 token 必须 401/403。",
-    "匿名 proposal 只能落在 pending，不得触碰审核、入库与 sync；匿名请求体、分页与频率受限，日志只记标识与状态码。"
+    "匿名写入口已退役：知识写入只允许本节点凭据下的 ark-node knowledge upload，不得触碰审核、入库与 sync；匿名读请求分页与频率受限，日志只记标识与状态码。"
   ],
   "failure_taxonomy": [
     {
@@ -336,14 +336,14 @@
       "code": "EVIDENCE_GAP",
       "when": "evidence_ref 缺 uri/bytes/sha256、回执与对象不一致，或只用健康 200 声称写通。",
       "stop": true,
-      "action": "补齐上传+回读 SHA 与回执；不补证不得进入 proposal。",
+      "action": "补齐上传+回读 SHA 与回执；不补证不得进入上传、提炼或审核。",
       "retry": "证据三项齐备后重试。"
     },
     {
       "code": "SOURCE_MISSING",
       "when": "ark-kb 缺条目/文档，或 entry_id / citation 查不到。",
       "stop": true,
-      "action": "回到 proposal 审核或补提交；不得凭印象补写结论。",
+      "action": "回到候选审核或补提交；不得凭印象补写结论。",
       "retry": "条目合并并索引后重试。"
     },
     {
@@ -368,10 +368,10 @@
       "retry": "服务改动验收通过后重试一次。"
     },
     {
-      "code": "BLOCKED_KB_ANON_PROPOSAL",
-      "when": "匿名 proposal 被拒（401/403/4xx）或写入后状态不是 pending，或响应泄露正文/凭据。",
+      "code": "BLOCKED_KB_UPLOAD_JOB",
+      "when": "知识包上传未完成：batch/seal 回执不全、snapshot 或 extraction job 无法回读、状态异常，或响应泄露正文/凭据。",
       "stop": true,
-      "action": "核对来源网段、provenance/evidence/幂等键与开关状态；不得改用 write token 静默绕过。",
+      "action": "核对唯一上传入口 ark-node knowledge upload、capabilities、provenance/evidence/幂等键与 8090/8091 状态；不得改用旧 proposal 或 objects 直写绕过。",
       "retry": "门禁修正后重试一次，仍失败转人工。"
     },
     {
@@ -543,7 +543,7 @@
         "knowledge-curator"
       ],
       "requires": [],
-      "summary": "8091 知识入口：检索、条目详情、proposal 与 outbox、sync 状态与增量 pull、freshness 与降级；不替代 ark-kb。"
+      "summary": "8091 知识入口：检索、条目详情、knowledge upload 任务跟踪、sync 状态与增量 pull、freshness 与降级；不替代 ark-kb。"
     }
   ],
   "onboarding": {
@@ -684,12 +684,11 @@
         ],
         "acceptance": [
           "ACCEPT_KB_QUERY",
-          "ACCEPT_KB_PROPOSAL",
           "ACCEPT_KB_FRESHNESS",
           "ACCEPT_KB_TOKEN",
           "ACCEPT_DISCOVERY_PROFILE",
           "ACCEPT_KB_ANON_READ",
-          "ACCEPT_KB_ANON_PROPOSAL"
+          "ACCEPT_KB_UPLOAD_JOB"
         ],
         "block_codes": [
           "BLOCKED_KB_STALE",
@@ -697,7 +696,7 @@
           "BLOCKED_KB_AUTH",
           "BLOCKED_KB_SCOPE",
           "BLOCKED_KB_ANON_READ",
-          "BLOCKED_KB_ANON_PROPOSAL",
+          "BLOCKED_KB_UPLOAD_JOB",
           "BLOCKED_ENDPOINT_UNRESOLVED"
         ]
       },
@@ -710,10 +709,10 @@
           "storage.enroll",
           "knowledge.connect"
         ],
-        "detail": "用本节点 token 走一次 evidence 上传+回读、proposal 提交与 /v1/sync/status 核对；只认 evidence_ref 三项、proposal_id 与 source==indexed，不拿健康 200 顶替。",
+        "detail": "用本节点 token 走一次 capabilities 握手、knowledge upload（batch/seal）与 extraction job 回读，再核对 /v1/sync/status；只认 evidence_ref 三项、batch/job 回执与 source==indexed，不拿健康 200 顶替。",
         "commands": [
           "PUT 对象 + GET 回读比对 SHA",
-          "POST /v1/proposals 并取回 proposal_id",
+          "ark-node knowledge upload 并回读 extraction_job_id",
           "GET /v1/sync/status 比对 commits"
         ],
         "acceptance": [
@@ -823,7 +822,7 @@
           "storage.enroll",
           "knowledge.connect"
         ],
-        "detail": "8090 用一次性 secret 自助 bootstrap/rotate/revoke/status（服务端只存 SHA-256）；8091 只写接口用管理员签发的 write token，按 mtime 热加载；两套 token 不互通，只落 0600/ACL 文件，不打印不复制。8091 只读与匿名 pending 提案不需要 token；write token 只给审核/关闭/sync/admin。",
+        "detail": "8090 用一次性 secret 自助 bootstrap/rotate/revoke/status（服务端只存 SHA-256）；8091 只写接口用管理员签发的 write token，按 mtime 热加载；两套 token 不互通，只落 0600/ACL 文件，不打印不复制。8091 只读与匿名查询不需要 token；write token 只给审核/关闭/sync/admin。",
         "commands": [
           "管理员签发/轮换/吊销",
           "轮换后重跑验收"
@@ -909,11 +908,6 @@
         "rule": "GET /healthz 200、search 200 并记录 knowledge_snapshot。"
       },
       {
-        "id": "ACCEPT_KB_PROPOSAL",
-        "title": "proposal",
-        "rule": "提交 201、重复提交幂等、pending 不进 active。"
-      },
-      {
         "id": "ACCEPT_KB_FRESHNESS",
         "title": "新鲜度",
         "rule": "source_commit == indexed_commit 且 freshness=fresh，或按降级规则处理。"
@@ -966,17 +960,17 @@
       {
         "id": "ACCEPT_KB_TOKEN",
         "title": "节点 8091 token",
-        "rule": "写接口 write token 可用（提交 proposal 返回 201）；只读接口匿名，不以 read token 为前置条件。"
+        "rule": "写接口 write token 可用（knowledge upload 需 8090 写权限与 8091 job 读取权限）；只读接口匿名，不以 read token 为前置条件。"
       },
       {
         "id": "ACCEPT_KB_ANON_READ",
         "title": "只读匿名",
-        "rule": "匿名 GET /healthz、/v1/search、/v1/entries/{id}、/v1/sync/status 均 200；匿名 POST /v1/proposals 返回 401/403。"
+        "rule": "匿名 GET /healthz、/v1/search、/v1/entries/{id}、/v1/sync/status 均 200；旧 POST /v1/proposals 返回 410 proposal_deprecated；匿名 GET /v1/proposals、POST /v1/candidates 返回 401/403。"
       },
       {
-        "id": "ACCEPT_KB_ANON_PROPOSAL",
-        "title": "匿名提案待审",
-        "rule": "匿名 POST /v1/proposals 返回 201 且 status=pending、带 proposal_id；同幂等键重复提交返回 200 且同一 proposal_id；匿名 close/review 返回 401/403。"
+        "id": "ACCEPT_KB_UPLOAD_JOB",
+        "title": "知识上传任务回读",
+        "rule": "ark-node knowledge upload 返回 batch_id、trace_id、snapshot_id、snapshot_sha256；8091 可按 batch_id 回读 extraction job，状态为 QUEUED 或后续状态。旧 POST /v1/proposals 返回 410。"
       },
       {
         "id": "ACCEPT_DISCOVERY_PROFILE",
@@ -986,7 +980,7 @@
       {
         "id": "ACCEPT_WRITE_PATH",
         "title": "写链路闭环",
-        "rule": "evidence_ref 三项齐全 + proposal_id 回执 + source==indexed 且 fresh，才算写链路通过。"
+        "rule": "batch/seal 回执完整 + snapshot 回读 SHA 一致 + extraction job 可回读 + source==indexed 且 fresh，才算写链路通过。"
       }
     ],
     "block_codes": [
@@ -1063,7 +1057,7 @@
         "action": "按最小服务改动打开 auth.public_read 并验收；不得用签发 read token 绕过。"
       },
       {
-        "code": "BLOCKED_KB_ANON_PROPOSAL",
+        "code": "BLOCKED_KB_UPLOAD_JOB",
         "area": "knowledge",
         "meaning": "匿名 proposal 被拒、状态不是 pending，或响应泄露正文/凭据",
         "action": "核对来源网段、provenance/evidence/幂等键与开关状态；不得改用 write token 静默绕过。"
@@ -1241,7 +1235,7 @@
           "kind": "service",
           "title": "Ark Storage Service（8090）",
           "status": "available",
-          "version": "1.1.0",
+          "version": "1.4.2",
           "roles": [
             "coordinator",
             "node-executor",
@@ -1260,7 +1254,7 @@
           "kind": "service",
           "title": "NoahsArk Knowledge Service（8091）",
           "status": "available",
-          "version": "1.5.0",
+          "version": "1.6.0",
           "roles": [
             "external-reader",
             "coordinator",
@@ -1272,7 +1266,7 @@
           "requires": [],
           "descriptor": "templates/noahsark-index/services/knowledge-service.json",
           "section": "services/*.json",
-          "summary": "8091 知识入口：证据归集后生成候选（READY_FOR_MIKA），一条候选一个 Issue 落「知识审核」项目；审批通过后由翰林院（bszT14）执行 decision 与 promotion，人工合并 main 后 sync 变 ACTIVE；批准后的执行两路并行：平常由「知识审核自动归档巡检」每小时派单，紧急在 Issue 内 @翰林院·bszT14；Mika 只记录决定、不调 8091。"
+          "summary": "8091 知识入口：8090 batch/seal 产生 snapshot 与 intake 事件，intake 创建 extraction job；提炼生成候选并投影为 READY_FOR_REVIEW，一条候选一个 Issue 落「知识审核」项目；审核通过后由翰林院（bszT14）执行 decision 与 promotion，人工合并 main 后 sync 变 ACTIVE。旧 proposal、direct candidate 和 objects 新写入只保留 legacy 只读。"
         }
       ]
     },
@@ -1359,7 +1353,7 @@
           "git": "zjashanda/ark-kb",
           "file": "docs/kb-sync.md",
           "commit": "d7391455e8a5d0d4771955b59c2d0803c73a5b22",
-          "summary": "查询、proposal 回写、审核后入库与增量索引的契约；工具入口 tools/kb.py。"
+          "summary": "查询、knowledge upload、审核后入库与增量索引的契约；工具入口 tools/kb.py。"
         },
         {
           "id": "tool.ark-repo-sync-ps1",

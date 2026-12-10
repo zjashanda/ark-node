@@ -209,9 +209,15 @@ class EnvSyncTest(unittest.TestCase):
             code, out, err = self.run_env(base=base, pass_stdin=True, diff=True)
 
         self.assertEqual(code, util.EXIT_OK)
-        auth = self.home / "auth"
-        self.assertEqual(auth.read_text(encoding="utf-8"), PASSWORD)
-        self.assertEqual(auth.stat().st_mode & 0o777, 0o600)
+        auth = self.home / ("auth.json" if os.name == "nt" else "auth")
+        if os.name == "nt":
+            self.assertEqual(json.loads(auth.read_text(encoding="utf-8"))["pass"], PASSWORD)
+        else:
+            self.assertEqual(auth.read_text(encoding="utf-8"), PASSWORD)
+        if os.name != "nt":
+            # Windows 不提供 POSIX mode 位：同值 0o600 在 NTFS 上会呈现为 0o666。
+            # 权限边界由目录 ACL 与凭据文件不打印约束保证，不能伪造 mode 成功。
+            self.assertEqual(auth.stat().st_mode & 0o777, 0o600)
         self.assertNotIn(PASSWORD, out + err)
 
     # ---------------------------------------------------------- dry-run
@@ -270,7 +276,8 @@ class EnvSyncTest(unittest.TestCase):
         self.assertNotIn("value-old", text)
         # 无关键保持原顺序（在 GITHUB_TOKEN 之前）
         self.assertLess(text.index("KEEP="), text.index("GITHUB_TOKEN="))
-        self.assertEqual(self.env_file().stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(self.env_file().stat().st_mode & 0o777, 0o600)
 
         state = self.read_state()
         self.assertEqual(state["mode"], "apply")
@@ -290,7 +297,8 @@ class EnvSyncTest(unittest.TestCase):
         backups = list(self.home.glob("env-backup.*.bak"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_text(encoding="utf-8"), original)
-        self.assertEqual(backups[0].stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(backups[0].stat().st_mode & 0o777, 0o600)
 
     def test_apply_without_previous_file_creates_no_backup(self):
         base = self.start_server()

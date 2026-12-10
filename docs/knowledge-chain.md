@@ -39,7 +39,7 @@
 | `token_bootstrap`（`ark.token-bootstrap.v1`） | `mode`、`per_node`、`bootstrap_api`、`minimum_scopes`、`allowed_scopes`、`storage`、`lifecycle`、`parity` | 每节点独立凭据；`parity.bootstrap_api=false` 时必须声明 `gap` |
 | `health_contract`（`ark.service-health.v1`） | `probe`、`required_fields`、`status_rule`、`degraded`、`commits`、`write_path_rule`、`stop_conditions` | 探针路径与判定规则；有 freshness 的服务必须给出 source/indexed 一致性 |
 | `auth.anonymous_read`（`ark.service-anonymous-read.v1`） | `status`、`public_api`、`protected_api`、`redaction`、`limits`、`service_change` | 只读匿名边界：公开接口、受保护接口、脱敏与限流、待改服务改动 |
-| `auth.anonymous_proposal`（`ark.service-anonymous-proposal.v1`） | `status`、`endpoint`、`allowed_status`、`required_fields`、`gates`、`forbidden`、`service_change` | 匿名提案边界：只允许创建 pending，必填 provenance/evidence/幂等键，审核与入库仍需 write token |
+| `auth.anonymous_proposal`（已退役） | 无 | 不得再声明；生成器与校验器发现即失败。知识写入唯一入口是 `ark-node knowledge upload` |
 | `token_bootstrap.verification`（`ark.token-bootstrap.verification.v1`） | `state`、`verified_at`、`observed`、`rule` | 自助开通能力的观测证据；声称 `operational` 就必须带观测记录 |
 
 `discovery.redaction.internal_only_fields` 必须同时包含 `discovery.canonical.fixed_entry` 与
@@ -66,39 +66,31 @@
 
 ## 3.1 只读公开边界（8091）
 
-- 契约：`auth.anonymous_read`（`ark.service-anonymous-read.v1`），当前 `status=pending_service_change`。
+- 契约：`auth.anonymous_read`（`ark.service-anonymous-read.v1`），当前 `status=verified`。
 - 公开（匿名，不需要 read token）：`GET /healthz`、`GET /v1/search`、`GET /v1/entries/{entry_id}`、
-  `GET /v1/documents/{doc_id}`、`GET /v1/sync/status`。
+  `GET /v1/documents/{doc_id}`、`GET /v1/sync/status`、`GET /v1/capabilities`、`GET /v1/services`。
 - 仍鉴权：`GET /v1/proposals`、`POST /v1/proposals/{id}/close`、`POST /v1/sync/pull`、
   `POST /v1/hooks/ark-kb`、`POST /v1/webhook/github`、`GET /v1/health`。
-- `POST /v1/proposals` 不属于只读边界：它按 3.2 的匿名提案门禁处理（只能创建 pending）。
+- `POST /v1/proposals` 已退役，返回 410；不得作为新写入入口。
 - 脱敏：公开响应不含 token、凭据、服务端绝对路径、个人敏感信息；只返回已审核 active 条目，
   pending/candidate 正文不得因匿名查询泄露；错误体只回 `code`/`message`/`request_id`。
 - 限流与上限：按来源限流（超限 429）、请求体上限 262144 字节、分页上限 500、审计不记
   Authorization 与请求体。
-- 现状：2026-11-18 实测匿名 `GET /v1/search`、`GET /v1/entries/{id}`、`GET /v1/sync/status` 仍返回
-  401，故状态保持 `pending_service_change`；最小服务改动、影响与回滚见
-  `docs/kb-anonymous-read-change.md`，验收通过后才改为 `verified`。
-- 未通过前，把匿名 401 当成 `BLOCKED_KB_ANON_READ` 上报，**不得**用临时签发 read token 绕过。
+- 现状：2026-11-18 已完成匿名 search/detail/sync-status 实测并标记 `verified`；迁移记录见
+  `docs/kb-anonymous-read-change.md`。
+- 匿名 401 仍按 `BLOCKED_KB_ANON_READ` 上报，**不得**用临时签发 read token 绕过。
 
-## 3.2 匿名提案（pending-only）
+## 3.2 知识上传（唯一写入口）
 
-- 契约：`auth.anonymous_proposal`（`ark.service-anonymous-proposal.v1`），当前 `status=pending_service_change`，
-  入口固定 `POST /v1/proposals`，`allowed_status=["pending"]`。
-- 四类必填（缺一即 4xx，不落候选）：
-  1. provenance：`provenance.issue`、`provenance.run`、`provenance.agent`、`provenance.node`；
-  2. evidence：每条 `evidence[].kind`、`evidence[].ref`、`evidence[].bytes`、`evidence[].sha256`；
-  3. `request_id`：本次请求的追踪标识；
-  4. `idempotency_key`：同键重复提交不产生重复 proposal，返回已有 `proposal_id`（201 新建 / 200 幂等）。
-- 来源网段：来源 IP 必须命中已批准局域网网段（`auth.anonymous_nets`），否则 401。
-- 状态：新建只能是 `pending`；匿名不得 review / accept / reject / close / promote，
-  审核/接受/拒绝/关闭必须带 write token，匿名请求一律 401/403。
-- 限额：请求体、分页、来源速率（每分钟）与 outbox 待审总量都有上限，超限 429；请求不合法 4xx。
-- 脱敏：日志只记 `proposal_id`、来源、provenance 标识与状态码，不记正文与任何凭据。
-- 现状：2026-11-18 实测匿名 `POST /v1/proposals` 仍返回 401，故状态保持 `pending_service_change`；
-  最小服务改动与验收矩阵见 `docs/kb-anonymous-read-change.md`，验收通过后才改为 `verified`。
-- 未通过前，把匿名 proposal 被拒或状态不是 pending 当成 `BLOCKED_KB_ANON_PROPOSAL` 上报，
-  **不得**改用 write token 静默绕过。
+- 唯一命令：`ark-node knowledge upload`。先与 8090 `/storage/v1/capabilities`、8091 `/v1/capabilities`
+  握手，确认 `knowledge_upload_protocol=2.0.0`，再走 knowledge-group、blob、batch、seal。
+- 唯一上传器随 `ark-node` 包内嵌（`ark_node/_upload_lstest_patch.py`），启动前校验 SHA-256；
+  平台零安装会话不需要本地 `lstest` 检出。开发调试可用 `ARK_LSTEST_UPLOADER` 显式覆盖。
+- 上传成功必须回读 `batch_id`、`trace_id`、`snapshot_id`、`snapshot_sha256`、`extraction_job_id` 与 `state`；
+  后续链路是 candidate、review request、promotion、entry。
+- 旧 `POST /v1/proposals`、direct candidate 和 objects 新写入均已退役；旧 proposal 只保留历史只读，
+  新写入返回 410。发现 descriptor 重新声明 `auth.anonymous_proposal` 时，构建直接失败。
+- 上传被拒、状态异常或回执缺失按 `BLOCKED_KB_UPLOAD_JOB` 上报；不得改用 write token 或直写对象绕过。
 
 ## 4. 闭环九步
 
@@ -107,9 +99,9 @@
 | 1 | 产生证据：产物、日志、录音按任务目录落盘并脱敏 | 本地文件 + manifest（path/bytes/sha256） | `EVIDENCE_GAP` |
 | 2 | 上传 8090 证据：先用自助 bootstrap 取 read+evidence:write，再按 evidence/results/receipts 分类写入 | `evidence_ref`（uri/bytes/sha256） | `BLOCKED_STORAGE_AUTH`、`BLOCKED_STORAGE_SCOPE`、`BLOCKED_STORAGE_QUARANTINE` |
 | 3 | 写回执：记录 evidence_ref 三项与 request_id | receipt | `EVIDENCE_GAP` |
-| 4 | 提交 proposal：局域网内可匿名创建 pending（provenance + evidence + request_id + idempotency_key），带 write token 亦可 | `proposal_id` + pending | `BLOCKED_KB_ANON_PROPOSAL`、`BLOCKED_KB_AUTH` |
-| 5 | 人工审核：核对证据后关闭 accepted / rejected | 审核结论 + entry_id | `SOURCE_MISSING` |
-| 6 | 写入 ark-kb：entries + index，走功能分支与 PR | 新 main 提交 | `BLOCKED_GIT_REMOTE` |
+| 4 | 提交知识包：`ark-node knowledge upload` 完成 batch/seal 并回读 extraction job | `batch_id` + `extraction_job_id` + state | `BLOCKED_KB_UPLOAD_JOB`、`BLOCKED_KB_AUTH` |
+| 5 | 人工审核：核对证据后对候选批准、拒绝或补证 | 审核决定 + candidate revision | `SOURCE_MISSING` |
+| 6 | 写入 ark-kb：approved candidate 经 promotion 写入 entries + index | 新 main 提交 | `BLOCKED_GIT_REMOTE` |
 | 7 | 增量索引：定时 pull 或 webhook 追平 source/indexed | `indexed_commit`、freshness、degraded | `STALE_INDEX` |
 | 8 | 复读校验：由非提交者匿名检索（不配 read token）并核对 citation | 命中 + `kb:<entry_id>@<commit>` | `SOURCE_MISSING` |
 | 9 | 跨 Agent 复用：只引用 formal 且非 stale/superseded 条目 | `knowledge_snapshot` + 前置检查 | `STALE_INDEX`、`BLOCKED_KB_UNAVAILABLE` |
@@ -121,10 +113,10 @@
 | `BLOCKED_STORAGE_AUTH` | 8090 缺 token、过期、吊销或节点被禁用 | 用本节点 bootstrap/rotate 换新，不借他人 token | 停止 |
 | `BLOCKED_KB_AUTH` | 8091 写接口返回 401/403，或本节点无 write token | 由管理员签发本节点 write token，落 0600 文件 | 停止 |
 | `BLOCKED_KB_ANON_READ` | 契约声明匿名的只读接口返回 401/403，或匿名响应泄露凭据、绝对路径、pending 正文 | 按最小服务改动打开 `auth.public_read` 并验收；不得签发 read token 绕过 | 停止 |
-| `BLOCKED_KB_ANON_PROPOSAL` | 匿名 proposal 被拒（401/403/4xx）、状态不是 pending，或响应泄露正文/凭据 | 核对来源网段、provenance/evidence/幂等键与开关状态；不得改用 write token 静默绕过 | 停止 |
+| `BLOCKED_KB_UPLOAD_JOB` | batch/seal 回执不全、snapshot 或 extraction job 无法回读、状态异常，或响应泄露正文/凭据 | 核对唯一上传入口、capabilities、provenance/evidence/幂等键与 8090/8091 状态；不得直写对象绕过 | 停止 |
 | `STALE_INDEX` | source/indexed 不等、freshness 非 fresh 或 degraded 非空 | 等增量索引追平；普通任务可用未过期快照并标注 | 停止 |
-| `EVIDENCE_GAP` | evidence_ref 缺 uri/bytes/sha256 或用健康 200 冒充写通 | 补齐上传+回读与回执，否则不进 proposal | 停止 |
-| `SOURCE_MISSING` | ark-kb 缺条目/文档，citation 不可解析 | 回到 proposal 审核或补提交，不凭印象补写 | 停止 |
+| `EVIDENCE_GAP` | evidence_ref 缺 uri/bytes/sha256 或用健康 200 冒充写通 | 补齐上传+回读与回执，否则不得进入提炼或审核 | 停止 |
+| `SOURCE_MISSING` | ark-kb 缺条目/文档，citation 不可解析 | 回到候选审核或补提交，不凭印象补写 | 停止 |
 | `SERVICE_DISCOVERY_DRIFT` | canonical 与 profile 冲突、固定入口进入生成物、profile 被跨节点复制 | 按本节点 profile 解析并上报，不静默改 canonical | 降级继续 |
 | `BLOCKED_KB_BOOTSTRAP_PARITY` | 期望 8091 自助 bootstrap/rotate，而服务只有管理侧文件开通 | 由管理员签发/轮换，parity 列待办 | 降级继续 |
 
@@ -134,8 +126,8 @@
 
 - 8090：健康只说明进程在跑、磁盘可读；写链路必须由 `PUT` 201/200、服务端复算 SHA、回读
   bytes/sha256（或回执）共同证明。
-- 8091：健康只说明可读；写链路必须由 `POST /v1/proposals` 返回 `proposal_id`（201 新建、
-  200 幂等）、pending 状态与后续审核回执证明，并追平 source/indexed。
+- 8091：健康只说明可读；写链路必须由 `ark-node knowledge upload` 返回 batch/trace/snapshot 回执、
+  extraction job 可回读，以及 candidate/review/promotion trace 证明，并追平 source/indexed。
 - 用健康 200 代替写通证据，按 `EVIDENCE_GAP` 处理。
 
 ## 7. 命令清单

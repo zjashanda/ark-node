@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   ark-node 启动器（Windows）：不安装也能直接跑。
 
@@ -6,7 +6,8 @@
   .\bin\ark-node.ps1 probe --out capability.json
 
 .NOTES
-  需要 Python 3.8+。可用 $env:ARK_NODE_PYTHON 指定解释器路径。
+  优先使用统一运行时启动器 ark-python.ps1；只有显式设置
+  ARK_NODE_ALLOW_SYSTEM_PYTHON=1 时才允许系统 Python。
 #>
 [CmdletBinding()]
 param(
@@ -17,6 +18,16 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
+$arkPython = Join-Path $PSScriptRoot 'ark-python.ps1'
+if (Test-Path -LiteralPath $arkPython -PathType Leaf) {
+    & $arkPython -m ark_node @Arguments
+    exit $LASTEXITCODE
+}
+
+if ($env:ARK_NODE_ALLOW_SYSTEM_PYTHON -ne '1') {
+    Write-Error 'ark-node: 未找到统一运行时。请先执行 bin\\ark-runtime-bootstrap.ps1，或显式设置 ARK_NODE_ALLOW_SYSTEM_PYTHON=1 仅供诊断'
+    exit 2
+}
 $python = if ($env:ARK_NODE_PYTHON) { $env:ARK_NODE_PYTHON } else { 'python' }
 
 if (-not (Get-Command $python -ErrorAction SilentlyContinue)) {

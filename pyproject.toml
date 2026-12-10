@@ -7,7 +7,7 @@ name = "ark-node"
 version = "0.1.0"
 description = "Ark 节点统一入口：环境变量同步、节点身份、能力探测、安全取件"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Ark / NoahsArk" }]
 keywords = ["ark", "node", "bootstrap", "capability", "artifact"]

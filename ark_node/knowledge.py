@@ -1,0 +1,286 @@
+"""唯一知识上传入口：``ark-node knowledge upload``。
+
+该命令只负责把参数转成稳定协议并调用已存在的 ``lstest`` batch/seal
+上传器，然后回读 8091 extraction job。它不创建 candidate，不审核，不
+promotion，也不允许回退到 objects/proposal/direct candidate 旧接口。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Optional
+
+from . import identity, runtime, util
+
+PROTOCOL_VERSION = "2.0.0"
+MIN_CLIENT_VERSION = "2.0.0"
+VENDORED_UPLOADER_FILENAME = "_upload_lstest_patch.py"
+VENDORED_UPLOADER_SHA256 = "3af02c3e73ced59d1da5d651e4b1b279e133209b6e0ab0c2f656738fae6b149a"
+VENDORED_UPLOADER_SOURCE = "lstest@8c4b8849bf25967bc86db9113481a6d86aa330c6"
+DEFAULT_STORAGE_API = os.environ.get("ARK_STORAGE_API", "http://10.11.63.24:8090")
+DEFAULT_KNOWLEDGE_API = os.environ.get("ARK_KNOWLEDGE_API", "http://10.11.63.42:8091")
+
+NA_WORKSPACE = "NA-WORKSPACE-NOT-PROVIDED"
+NA_TASK = "NA-TASK-ID-UNLINKED"
+NA_RUN = "NA-RUN-ID-NOT-APPLICABLE"
+NA_TOPIC = "general"
+NA_IP = "NA-DECLARED-IP-NOT-PROVIDED"
+NA_SOURCE_KIND = "execution-evidence"
+
+
+class KnowledgeError(RuntimeError):
+    def __init__(self, code: str, detail: str, stage: str = "upload", payload: Any = None) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+        self.stage = stage
+        self.payload = payload
+
+    def as_dict(self) -> dict[str, Any]:
+        result: dict[str, Any] = {"ok": False, "code": self.code, "stage": self.stage, "detail": self.detail}
+        if self.payload is not None:
+            result["payload"] = self.payload
+        return result
+
+
+def _version_tuple(value: str) -> tuple[int, int, int]:
+    import re
+    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", str(value or ""))
+    if not match:
+        return (0, 0, 0)
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+
+
+def _json_url(url: str, timeout: float = 15.0, headers: Optional[dict[str, str]] = None) -> tuple[int, Any]:
+    request = urllib.request.Request(url, headers=headers or {"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read()
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        status = exc.code
+    except Exception as exc:  # noqa: BLE001
+        raise KnowledgeError("BLOCKED_CAPABILITY_UNAVAILABLE", f"读取服务能力失败：{url}: {exc}", "capability") from exc
+    try:
+        return status, json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise KnowledgeError("BLOCKED_CAPABILITY_UNAVAILABLE", f"服务能力响应不是 JSON：{url}", "capability") from exc
+
+
+def capability(storage_api: str, knowledge_api: str, timeout: float = 15.0) -> dict[str, Any]:
+    """读取 8090/8091 能力声明；两个入口都兼容时才算通过。"""
+    storage_url = storage_api.rstrip("/") + "/storage/v1/capabilities"
+    try:
+        status, payload = _json_url(storage_url, timeout)
+    except KnowledgeError:
+        status, payload = 404, {}
+    if status >= 400 or not isinstance(payload, dict):
+        raise KnowledgeError("CLIENT_UPGRADE_REQUIRED", "8090 未声明知识上传协议，禁止回退旧接口", "capability", {"url": storage_url, "status": status})
+    protocol = str(payload.get("knowledge_upload_protocol") or payload.get("protocol_version") or "")
+    minimum = str(payload.get("min_client_version") or MIN_CLIENT_VERSION)
+    if _version_tuple(protocol) < _version_tuple(MIN_CLIENT_VERSION) or _version_tuple(PROTOCOL_VERSION) < _version_tuple(minimum):
+        raise KnowledgeError("CLIENT_UPGRADE_REQUIRED", f"客户端协议 {PROTOCOL_VERSION} 低于服务端最低要求 {minimum}", "capability", payload)
+    result = {"storage": payload, "browser": None}
+    try:
+        status, browser = _json_url(knowledge_url := knowledge_api.rstrip("/") + "/v1/capabilities", timeout)
+        if status < 400 and isinstance(browser, dict):
+            result["browser"] = browser
+    except KnowledgeError:
+        result["browser"] = {"ok": False, "reason": "8091 能力接口不可达，lifecycle 回读将标记 degraded"}
+    return result
+
+
+def _uploader_sha256(path: Path) -> str:
+    """按跨平台规范字节计算上传器指纹：CRLF 归一化为 LF。"""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def _bundled_uploader() -> Optional[Path]:
+    """返回随 ark-node 包发布的唯一上传器，并校验内容指纹。"""
+    path = Path(__file__).resolve().with_name(VENDORED_UPLOADER_FILENAME)
+    if not path.is_file():
+        return None
+    actual = _uploader_sha256(path)
+    if actual != VENDORED_UPLOADER_SHA256:
+        raise KnowledgeError(
+            "BLOCKED_LSTEST_UPLOADER_INTEGRITY",
+            f"包内上传器指纹不符：expected={VENDORED_UPLOADER_SHA256} actual={actual}",
+            "preflight",
+            {"source": VENDORED_UPLOADER_SOURCE},
+        )
+    return path
+
+
+def _find_uploader() -> Path:
+    explicit = os.environ.get("ARK_LSTEST_UPLOADER")
+    if explicit:
+        path = Path(explicit).expanduser()
+        if not path.is_file():
+            raise KnowledgeError(
+                "BLOCKED_LSTEST_UPLOADER_UNAVAILABLE",
+                f"ARK_LSTEST_UPLOADER 指向的文件不存在：{path}",
+                "preflight",
+            )
+        return path.resolve()
+    bundled = _bundled_uploader()
+    if bundled is not None:
+        return bundled
+    candidates: list[Path] = []
+    root = os.environ.get("ARK_LSTEST_ROOT")
+    if root:
+        candidate = Path(root).expanduser() / "scripts" / "upload_lstest_patch.py"
+        if not candidate.is_file():
+            raise KnowledgeError(
+                "BLOCKED_LSTEST_UPLOADER_UNAVAILABLE",
+                f"ARK_LSTEST_ROOT 下找不到唯一上传器：{candidate}",
+                "preflight",
+            )
+        candidates.append(candidate)
+    here = Path(__file__).resolve()
+    for base in [here.parent.parent, *here.parents]:
+        candidates.extend([
+            base / "repos" / "lstest" / "scripts" / "upload_lstest_patch.py",
+            base / "lstest" / "scripts" / "upload_lstest_patch.py",
+        ])
+    candidates.extend([Path.cwd() / "scripts" / "upload_lstest_patch.py", Path.cwd() / "repos" / "lstest" / "scripts" / "upload_lstest_patch.py"])
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    raise KnowledgeError(
+        "BLOCKED_LSTEST_UPLOADER_UNAVAILABLE",
+        "ark-node 包内上传器缺失且本地找不到 lstest；请重新安装 ark-node，或设置 ARK_LSTEST_ROOT/ARK_LSTEST_UPLOADER",
+        "preflight",
+    )
+
+
+def _runtime_receipt() -> dict[str, Any]:
+    """上传前必须取得统一运行时证明；失败时不执行上传。"""
+    try:
+        return runtime.require(skip_pip=False)
+    except runtime.ArkRuntimeError as exc:
+        raise KnowledgeError(exc.code, exc.detail, "runtime", exc.as_dict()) from exc
+
+
+def _job_lookup(knowledge_api: str, batch_id: str, timeout: float = 15.0) -> dict[str, Any]:
+    url = knowledge_api.rstrip("/") + "/v1/extraction-jobs?batch_id=" + urllib.parse.quote(batch_id)
+    try:
+        status, payload = _json_url(url, timeout, {"Accept": "application/json"})
+    except KnowledgeError as exc:
+        return {"ok": False, "status": "DEGRADED", "error": exc.detail}
+    jobs = payload.get("jobs") if isinstance(payload, dict) else None
+    if isinstance(jobs, list) and jobs:
+        job = jobs[0]
+        return {"ok": True, "status": str(job.get("state") or job.get("status") or "QUEUED"), "job": job}
+    return {"ok": False, "status": "NO_JOB", "http_status": status, "payload": payload}
+
+
+def _parse_upload_output(stdout: str, stderr: str) -> dict[str, Any]:
+    text = (stdout or "").strip()
+    if not text:
+        raise KnowledgeError("UPLOAD_RECEIPT_MISSING", util.redact((stderr or "").strip())[:1000], "upload")
+    decoder = json.JSONDecoder()
+    for start in range(len(text)):
+        if text[start] not in "{[":
+            continue
+        try:
+            value, _ = decoder.raw_decode(text[start:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            return value
+    raise KnowledgeError("UPLOAD_RECEIPT_INVALID", util.redact(text)[:1000], "upload")
+
+
+def upload(args: argparse.Namespace) -> dict[str, Any]:
+    """执行一次 batch/seal 上传，并回读 job；返回机器可读回执。"""
+    uploader = _find_uploader()
+    node = str(getattr(args, "node", None) or "").strip() or identity.resolve()["node_id"]
+    storage_api = str(getattr(args, "api", None) or DEFAULT_STORAGE_API).rstrip("/")
+    knowledge_api = str(getattr(args, "knowledge_api", None) or DEFAULT_KNOWLEDGE_API).rstrip("/")
+    runtime_receipt = None if getattr(args, "dry_run", False) else _runtime_receipt()
+    capability_receipt = None
+    if not getattr(args, "dry_run", False) and not getattr(args, "skip_capability_check", False):
+        capability_receipt = capability(storage_api, knowledge_api, float(getattr(args, "timeout", 20.0)))
+    cmd = [sys.executable, str(uploader)]
+    mappings = [
+        ("--api", storage_api), ("--node", node), ("--workspace", getattr(args, "workspace", None) or NA_WORKSPACE),
+        ("--task", getattr(args, "task", None) or NA_TASK), ("--run", getattr(args, "run", None) or NA_RUN),
+        ("--topic", getattr(args, "topic", None) or NA_TOPIC), ("--scope-type", getattr(args, "scope_type", None) or "RUN"),
+        ("--subject-key", getattr(args, "subject_key", "") or ""), ("--agent-id", getattr(args, "agent_id", "") or ""),
+        ("--session-id", getattr(args, "session_id", "") or ""), ("--actor-type", getattr(args, "actor_type", "") or ""),
+        ("--ip", getattr(args, "ip", None) or NA_IP), ("--source-kind", getattr(args, "source_kind", None) or NA_SOURCE_KIND),
+        ("--base-commit", getattr(args, "base_commit", "") or ""), ("--base-version", getattr(args, "base_version", "") or ""),
+        ("--checks", getattr(args, "checks", "{}") or "{}"), ("--log-sample", getattr(args, "log_sample", "") or ""),
+        ("--log-sample-note", getattr(args, "log_sample_note", "") or ""), ("--source-ref", getattr(args, "source_ref", "") or ""),
+        ("--skill-name", getattr(args, "skill_name", "") or ""), ("--root", str(Path(getattr(args, "root", ".")).expanduser().resolve())),
+    ]
+    token = str(getattr(args, "token", "") or os.environ.get("ARK_STORAGE_TOKEN") or "").strip()
+    if token:
+        mappings.append(("--token", token))
+    for flag, value in mappings:
+        if value == "":
+            continue
+        cmd.extend([flag, str(value)])
+    for item in (getattr(args, "files", None) or []):
+        cmd.extend(["--file", str(Path(item).expanduser())])
+    if getattr(args, "dry_run", False):
+        cmd.append("--dry-run")
+    if getattr(args, "out", None):
+        cmd.extend(["--out", str(Path(args.out).expanduser())])
+    rc, stdout, stderr = util.run_cmd(cmd, timeout=float(getattr(args, "timeout", 120.0) * 6), cwd=str(Path(getattr(args, "root", ".")).expanduser().resolve()))
+    if rc != 0:
+        raise KnowledgeError("UPLOAD_FAILED", util.redact((stderr or stdout).strip())[:1500], "upload")
+    receipt = _parse_upload_output(stdout, stderr)
+    result: dict[str, Any] = {
+        "ok": True,
+        "state": "UPLOADED",
+        "protocol_version": PROTOCOL_VERSION,
+        "uploader": str(uploader),
+        "runtime": runtime_receipt,
+        "capability": capability_receipt,
+        **{key: receipt.get(key) for key in ("group_id", "group_key", "workspace", "task_id", "topic", "node_scope", "batch_id", "trace_id", "snapshot_id", "snapshot_sha256", "file_count", "total_bytes", "changes", "blobs", "manifest")},
+    }
+    if getattr(args, "dry_run", False):
+        result["state"] = "DRY_RUN"
+        result["manifest_preview"] = receipt
+        return result
+    batch_id = str(receipt.get("batch_id") or "").strip()
+    if not batch_id:
+        raise KnowledgeError("UPLOAD_RECEIPT_INCOMPLETE", "上传回执缺少 batch_id", "upload", receipt)
+    job = _job_lookup(knowledge_api, batch_id, float(getattr(args, "timeout", 20.0)))
+    result["extraction_job"] = job
+    if not job.get("ok"):
+        result["ok"] = False
+        result["state"] = "PARTIAL"
+        result["code"] = "EXTRACTION_JOB_NOT_FOUND"
+        result["message_zh"] = "文件已上传并封存，但 8091 未找到 extraction job；不能宣称已进入提炼。"
+    else:
+        result["state"] = "QUEUED"
+    return result
+
+
+def run(args: argparse.Namespace) -> int:
+    try:
+        if getattr(args, "knowledge_command", None) != "upload":
+            util.emit({"ok": False, "code": "KNOWLEDGE_COMMAND_UNKNOWN"})
+            return util.EXIT_USAGE
+        result = upload(args)
+    except KnowledgeError as exc:
+        result = exc.as_dict()
+        util.emit(result)
+        return util.EXIT_FAIL
+    except Exception as exc:  # noqa: BLE001
+        util.emit({"ok": False, "code": "UPLOAD_UNHANDLED", "detail": util.redact(str(exc))})
+        return util.EXIT_FAIL
+    util.emit(result)
+    return util.EXIT_OK if result.get("ok") else util.EXIT_FAIL

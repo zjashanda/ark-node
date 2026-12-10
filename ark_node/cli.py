@@ -62,6 +62,61 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument("--out", default=None, help="同时写入指定文件")
     probe.add_argument("--deep", action="store_true", help="额外探测 git remote / 磁盘明细")
 
+    # ------------------------------------------------------------ runtime
+    run = sub.add_parser("runtime", help="管理统一 Python 运行时、venv、依赖锁和回滚")
+    run_sub = run.add_subparsers(dest="runtime_command", metavar="<action>")
+    run_check = run_sub.add_parser("check", help="只读校验当前运行时")
+    run_check.add_argument("--lock", default=None, help="runtime.lock.json 路径或 URL")
+    run_check.add_argument("--runtime-root", default=None, help="运行时根目录")
+    run_check.add_argument("--requirements", default=None, help="依赖锁路径")
+    run_check.add_argument("--skip-pip", action="store_true", help="只校验版本和文件，不执行 pip check")
+    run_boot = run_sub.add_parser("bootstrap", help="下载/解压运行时并创建统一 venv")
+    run_boot.add_argument("--lock", default=None, help="runtime.lock.json 路径或 URL")
+    run_boot.add_argument("--runtime-root", default=None, help="运行时根目录")
+    run_boot.add_argument("--requirements", default=None, help="依赖锁路径")
+    run_boot.add_argument("--offline", action="store_true", help="只用本地缓存")
+    run_boot.add_argument("--force", action="store_true", help="重建运行时和 venv")
+    run_boot.add_argument("--skip-install", action="store_true", help="只创建 venv，不安装依赖（仅诊断）")
+    run_boot.add_argument("--timeout", type=float, default=120.0, help="下载超时秒数")
+    run_rollback = run_sub.add_parser("rollback", help="切换 current.json 到历史运行时")
+    run_rollback.add_argument("--lock", default=None, help="runtime.lock.json 路径或 URL")
+    run_rollback.add_argument("--runtime-root", default=None, help="运行时根目录")
+    run_rollback.add_argument("--requirements", default=None, help="依赖锁路径")
+    run_rollback.add_argument("--version", default=None, help="目标运行时版本")
+
+    # ---------------------------------------------------------- knowledge
+    knowledge = sub.add_parser("knowledge", help="知识上传唯一入口（8090 batch/seal）")
+    knowledge_sub = knowledge.add_subparsers(dest="knowledge_command", metavar="<action>")
+    upload = knowledge_sub.add_parser("upload", help="上传多文件知识包并回读 extraction job")
+    upload.add_argument("--api", default=None, help="8090 存储 API")
+    upload.add_argument("--knowledge-api", default=None, help="8091 知识 API")
+    upload.add_argument("--node", default=None, help="节点名；缺省从 identity 解析")
+    upload.add_argument("--token", default=None, help="存储 token；优先使用环境变量 ARK_STORAGE_TOKEN")
+    upload.add_argument("--workspace", default=None, help="工作区；缺省使用 NAVS")
+    upload.add_argument("--task", default=None, help="任务号；缺省使用 NAVS")
+    upload.add_argument("--run", default=None, help="运行号；缺省使用 NAVS")
+    upload.add_argument("--topic", default=None, help="知识主题 slug")
+    upload.add_argument("--scope-type", default="RUN", choices=["RUN", "TASK"])
+    upload.add_argument("--subject-key", default="")
+    upload.add_argument("--agent-id", default="")
+    upload.add_argument("--session-id", default="")
+    upload.add_argument("--actor-type", default="", choices=["", "agent", "session"])
+    upload.add_argument("--ip", default=None, help="声明 IP；缺省使用 NAVS")
+    upload.add_argument("--source-kind", default=None, help="资料类型")
+    upload.add_argument("--base-commit", default="")
+    upload.add_argument("--base-version", default="")
+    upload.add_argument("--file", action="append", default=[], dest="files", help="可重复指定文件")
+    upload.add_argument("--checks", default="{}", help="适配校验结果 JSON")
+    upload.add_argument("--log-sample", default="")
+    upload.add_argument("--log-sample-note", default="")
+    upload.add_argument("--source-ref", default="")
+    upload.add_argument("--skill-name", default="")
+    upload.add_argument("--root", default=".")
+    upload.add_argument("--dry-run", action="store_true")
+    upload.add_argument("--out", default=None)
+    upload.add_argument("--timeout", type=float, default=20.0)
+    upload.add_argument("--skip-capability-check", action="store_true", help="仅隔离测试使用；正式智能体禁止")
+
     bootstrap = sub.add_parser("bootstrap", help="初始化或更新本地锦衣卫 agent.md")
     bootstrap.add_argument("--index-uri", required=True, help="index.md 或 index.json 的本地/HTTP 地址")
     bootstrap.add_argument("--agent-dir", default=".noahsark/jinyiwei", help="本地锦衣卫目录")
@@ -170,6 +225,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             from . import probe
 
             return probe.run(args)
+        if args.command == "runtime":
+            from . import runtime
+
+            return runtime.run(args)
+        if args.command == "knowledge":
+            from . import knowledge
+
+            return knowledge.run(args)
         if args.command == "bootstrap":
             from . import bootstrap
 

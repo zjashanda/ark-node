@@ -668,8 +668,8 @@ class KnowledgeChainTest(unittest.TestCase):
         self.assertRegex(self.catalog["version"], r"^\d+\.\d+\.\d+$")
         storage_version = read_descriptor(STORAGE_DESCRIPTOR)["version"]
         kb_version = read_descriptor(KB_DESCRIPTOR)["version"]
-        self.assertEqual("1.1.0", storage_version)
-        self.assertEqual("1.5.0", kb_version)
+        self.assertEqual("1.4.2", storage_version)
+        self.assertEqual("1.6.0", kb_version)
         entries = {
             entry["id"]: entry
             for _group, entry in all_entries(self.catalog)
@@ -867,79 +867,77 @@ class KnowledgeChainTest(unittest.TestCase):
         errors = self._validate_temp_tree(mutate)
         self.assertTrue(any("mode 非法" in err for err in errors), errors)
 
-    def test_kb_anonymous_proposal_contract(self):
-        proposal = read_descriptor(KB_DESCRIPTOR)["auth"]["anonymous_proposal"]
-        self.assertEqual("ark.service-anonymous-proposal.v1", proposal["schema"])
-        self.assertIn(proposal["status"], ("pending_service_change", "verified"))
-        if proposal["status"] == "verified":
-            evidence = proposal.get("verified_20261118") or {}
-            self.assertEqual("verified", evidence.get("state"))
-            self.assertTrue(evidence.get("receipt"))
-            self.assertTrue(evidence.get("checks"))
-        self.assertEqual("POST /v1/proposals", proposal["endpoint"])
-        self.assertEqual(["pending"], proposal["allowed_status"])
-        self.assertEqual(
-            {"lan_source", "evidence", "idempotency", "status", "quota", "audit"},
-            set(proposal["gates"]),
-        )
-        for action in ("review", "close", "promote", "sync", "admin"):
-            self.assertIn(action, proposal["forbidden"])
-        fields = set(proposal["required_fields"])
-        for field in (
-            "provenance.issue",
-            "provenance.run",
-            "provenance.agent",
-            "provenance.node",
-            "evidence[].kind",
-            "evidence[].ref",
-            "evidence[].bytes",
-            "evidence[].sha256",
-            "request_id",
-            "idempotency_key",
-        ):
-            self.assertIn(field, fields)
+    def test_retired_anonymous_proposal_fails_build(self):
+        def mutate(catalog, descriptors):
+            descriptors["templates/noahsark-index/services/knowledge-service.json"]["auth"][
+                "anonymous_proposal"
+            ] = {"schema": "ark.service-anonymous-proposal.v1", "status": "verified"}
 
-    def test_anonymous_proposal_scope_and_read_consistency(self):
+        errors = self._validate_temp_tree(mutate)
+        self.assertTrue(any("已退役的 auth.anonymous_proposal" in err for err in errors), errors)
+
+    def test_generated_index_has_no_retired_anonymous_proposal_contract(self):
+        for service in self.index["system"]["services"]:
+            self.assertNotIn("anonymous_proposal", service)
+
+    def test_kb_upload_contract(self):
+        contract = read_descriptor(KB_DESCRIPTOR)["knowledge_upload_contract"]
+        self.assertEqual("ark.knowledge-upload-contract.v1", contract["schema"])
+        self.assertEqual("2.0.0", contract["protocol"])
+        self.assertIn("ark_node knowledge upload", contract["command"])
+        self.assertEqual(
+            [
+                "GET {service:storage}/storage/v1/capabilities",
+                "GET {service:knowledge}/v1/capabilities",
+            ],
+            contract["capability_endpoints"],
+        )
+        self.assertEqual(
+            [
+                "batch_id", "trace_id", "snapshot_id", "snapshot_sha256",
+                "extraction_job_id", "state",
+            ],
+            contract["required_receipt"],
+        )
+        self.assertEqual(
+            [
+                "knowledge_group", "blob", "batch", "sealed", "extraction_job",
+                "candidate", "review_request", "promotion", "entry",
+            ],
+            contract["state_flow"],
+        )
+        self.assertIn("POST /v1/proposals", contract["retired_entrypoints"])
+        self.assertIn("PUT /storage/v1/objects/*", contract["retired_entrypoints"])
+
+    def test_upload_contract_scope_and_read_consistency(self):
         descriptor = read_descriptor(KB_DESCRIPTOR)
         apis = descriptor["api"]
         post = next(a for a in apis if a["method"] == "POST" and a["path"] == "/v1/proposals")
-        self.assertEqual("anonymous", post["scope"])
-        proposal = descriptor["auth"]["anonymous_proposal"]
-        self.assertEqual("%s %s" % (post["method"], post["path"]), proposal["endpoint"])
+        self.assertEqual("legacy", post["scope"])
+        self.assertIn("410", post["note"])
         public = set(descriptor["auth"]["anonymous_read"]["public_api"])
         get_anon = {
             "%s %s" % (a["method"], a["path"]) for a in apis if a["scope"] == "anonymous" and a["method"] == "GET"
         }
         self.assertEqual(public, get_anon)
 
-    def test_catalog_registers_anonymous_proposal_gate(self):
+    def test_catalog_registers_upload_job_gate(self):
         codes = {item["code"] for item in self.catalog["failure_taxonomy"]}
-        self.assertIn("BLOCKED_KB_ANON_PROPOSAL", codes)
-        gate = next(g for g in self.catalog["gates"] if g["gate"] == "只读公开边界")
-        self.assertIn("BLOCKED_KB_ANON_PROPOSAL", gate["failure"])
+        self.assertIn("BLOCKED_KB_UPLOAD_JOB", codes)
+        self.assertNotIn("BLOCKED_KB_ANON_PROPOSAL", codes)
+        gate = next(g for g in self.catalog["gates"] if "BLOCKED_KB_UPLOAD_JOB" in g["failure"])
         self.assertIn("BLOCKED_KB_ANON_READ", gate["failure"])
         accepted = {a["id"] for a in self.catalog["onboarding"]["acceptance"]}
-        self.assertIn("ACCEPT_KB_ANON_PROPOSAL", accepted)
+        self.assertIn("ACCEPT_KB_UPLOAD_JOB", accepted)
+        self.assertNotIn("ACCEPT_KB_PROPOSAL", accepted)
         blocked = {c["code"] for c in self.catalog["onboarding"]["block_codes"]}
-        self.assertIn("BLOCKED_KB_ANON_PROPOSAL", blocked)
+        self.assertIn("BLOCKED_KB_UPLOAD_JOB", blocked)
         step = next(
             s for s in self.catalog["onboarding"]["steps"] if s["id"] == "knowledge.connect"
         )
-        self.assertIn("ACCEPT_KB_ANON_PROPOSAL", step["acceptance"])
-        self.assertIn("BLOCKED_KB_ANON_PROPOSAL", step["block_codes"])
-        security = " ".join(self.catalog["security"])
-        self.assertIn("匿名 proposal", security)
-
-    def test_anonymous_proposal_verified_without_service_change_fails_build(self):
-        def mutate(_catalog, descriptors):
-            proposal = descriptors[
-                "templates/noahsark-index/services/knowledge-service.json"
-            ]["auth"]["anonymous_proposal"]
-            proposal["status"] = "verified"
-            proposal.pop("service_change", None)
-
-        errors = self._validate_temp_tree(mutate)
-        self.assertTrue(any("service_change" in err for err in errors), errors)
+        self.assertIn("ACCEPT_KB_UPLOAD_JOB", step["acceptance"])
+        self.assertIn("BLOCKED_KB_UPLOAD_JOB", step["block_codes"])
+        self.assertIn("ark-node knowledge upload", json.dumps(self.catalog, ensure_ascii=False))
 
     def test_generated_artifacts_have_no_private_literal_and_versions_match(self):
         catalog = read_catalog()

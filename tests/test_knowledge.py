@@ -1,0 +1,238 @@
+"""`ark-node knowledge upload` 的零安装与回读契约测试。"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from ark_node import cli, knowledge, runtime
+
+
+def upload_args(*extra: str):
+    return cli.build_parser().parse_args(["knowledge", "upload", *extra])
+
+
+class CapabilityTests(unittest.TestCase):
+    def test_storage_404_requires_client_upgrade(self) -> None:
+        with mock.patch.object(knowledge, "_json_url", return_value=(404, {})):
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge.capability("http://storage", "http://knowledge")
+        self.assertEqual(caught.exception.code, "CLIENT_UPGRADE_REQUIRED")
+        self.assertEqual(caught.exception.stage, "capability")
+
+    def test_old_storage_protocol_is_rejected(self) -> None:
+        storage = {"knowledge_upload_protocol": "1.9.0", "min_client_version": "2.0.0"}
+        with mock.patch.object(knowledge, "_json_url", return_value=(200, storage)):
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge.capability("http://storage", "http://knowledge")
+        self.assertEqual(caught.exception.code, "CLIENT_UPGRADE_REQUIRED")
+
+    def test_new_client_below_server_minimum_is_rejected(self) -> None:
+        storage = {"knowledge_upload_protocol": "2.0.0", "min_client_version": "2.1.0"}
+        with mock.patch.object(knowledge, "_json_url", return_value=(200, storage)):
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge.capability("http://storage", "http://knowledge")
+        self.assertEqual(caught.exception.code, "CLIENT_UPGRADE_REQUIRED")
+
+    def test_browser_capability_is_optional(self) -> None:
+        storage = {"knowledge_upload_protocol": "2.0.0", "min_client_version": "2.0.0"}
+        with mock.patch.object(
+            knowledge,
+            "_json_url",
+            side_effect=[(200, storage), knowledge.KnowledgeError("down", "down", "capability")],
+        ):
+            result = knowledge.capability("http://storage", "http://knowledge")
+        self.assertEqual(result["storage"], storage)
+        self.assertFalse(result["browser"]["ok"])
+
+    def test_browser_capability_is_returned_when_available(self) -> None:
+        storage = {"knowledge_upload_protocol": "2.0.0", "min_client_version": "2.0.0"}
+        browser = {"ok": True, "protocol_version": "2.0.0"}
+        with mock.patch.object(knowledge, "_json_url", side_effect=[(200, storage), (200, browser)]):
+            result = knowledge.capability("http://storage", "http://knowledge")
+        self.assertEqual(result["browser"], browser)
+
+
+class UploaderLocatorTests(unittest.TestCase):
+    def test_bundled_uploader_is_used_without_lstest_checkout(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            path = knowledge._find_uploader()
+        self.assertEqual(path.name, knowledge.VENDORED_UPLOADER_FILENAME)
+        self.assertEqual(
+            knowledge._uploader_sha256(path),
+            knowledge.VENDORED_UPLOADER_SHA256,
+        )
+
+    def test_bundled_uploader_matches_lstest_checkout(self) -> None:
+        source = Path(__file__).resolve().parent.parent.parent / "lstest" / "scripts" / "upload_lstest_patch.py"
+        if not source.is_file():
+            self.skipTest("当前环境没有 lstest 检出")
+        self.assertEqual(
+            knowledge._uploader_sha256(source),
+            knowledge.VENDORED_UPLOADER_SHA256,
+            "lstest 上传器已变化，请同步 ark_node/_upload_lstest_patch.py 并更新指纹",
+        )
+
+    def test_explicit_missing_uploader_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"ARK_LSTEST_UPLOADER": str(Path(tmp) / "missing.py")}, clear=True
+        ):
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge._find_uploader()
+        self.assertEqual(caught.exception.code, "BLOCKED_LSTEST_UPLOADER_UNAVAILABLE")
+
+    def test_bundled_uploader_hash_mismatch_fails_closed(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
+            knowledge, "VENDORED_UPLOADER_SHA256", "0" * 64
+        ):
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge._find_uploader()
+        self.assertEqual(caught.exception.code, "BLOCKED_LSTEST_UPLOADER_INTEGRITY")
+
+
+class ReceiptTests(unittest.TestCase):
+    def test_receipt_can_follow_uploader_logs(self) -> None:
+        result = knowledge._parse_upload_output('准备上传\n{"batch_id": "b-1", "ok": true}\n完成', "")
+        self.assertEqual(result["batch_id"], "b-1")
+
+    def test_missing_receipt_keeps_stderr_detail(self) -> None:
+        with self.assertRaises(knowledge.KnowledgeError) as caught:
+            knowledge._parse_upload_output("", "网络失败")
+        self.assertEqual(caught.exception.code, "UPLOAD_RECEIPT_MISSING")
+        self.assertIn("网络失败", caught.exception.detail)
+
+    def test_non_json_receipt_is_rejected(self) -> None:
+        with self.assertRaises(knowledge.KnowledgeError) as caught:
+            knowledge._parse_upload_output("not-json", "")
+        self.assertEqual(caught.exception.code, "UPLOAD_RECEIPT_INVALID")
+
+
+class JobLookupTests(unittest.TestCase):
+    def test_job_is_returned(self) -> None:
+        payload = {"jobs": [{"job_id": "j-1", "state": "EXTRACTION_QUEUED"}]}
+        with mock.patch.object(knowledge, "_json_url", return_value=(200, payload)):
+            result = knowledge._job_lookup("http://knowledge", "batch/1")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "EXTRACTION_QUEUED")
+
+    def test_missing_job_is_not_success(self) -> None:
+        with mock.patch.object(knowledge, "_json_url", return_value=(200, {"jobs": []})):
+            result = knowledge._job_lookup("http://knowledge", "b-1")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "NO_JOB")
+
+    def test_unreachable_job_endpoint_is_degraded(self) -> None:
+        with mock.patch.object(
+            knowledge, "_json_url", side_effect=knowledge.KnowledgeError("down", "down", "capability")
+        ):
+            result = knowledge._job_lookup("http://knowledge", "b-1")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "DEGRADED")
+
+
+class UploadFlowTests(unittest.TestCase):
+    def test_dry_run_skips_runtime_capability_and_job(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "sample.md"
+            sample.write_text("sample", encoding="utf-8")
+            manifest = {"batch_id": "dry", "file_count": 1}
+            args = upload_args("--file", str(sample), "--dry-run")
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge, "_runtime_receipt", side_effect=AssertionError("runtime called")), \
+                    mock.patch.object(knowledge, "capability", side_effect=AssertionError("capability called")), \
+                    mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(manifest), "")):
+                result = knowledge.upload(args)
+        self.assertEqual(result["state"], "DRY_RUN")
+        self.assertEqual(result["manifest_preview"], manifest)
+
+    def test_upload_queues_job_and_uses_na_defaults(self) -> None:
+        receipt = {
+            "ok": True,
+            "group_id": "g-1",
+            "batch_id": "b-1",
+            "snapshot_id": "s-1",
+            "file_count": 1,
+        }
+        args = upload_args("--file", "sample.md")
+        calls = {}
+
+        def fake_run(cmd, timeout=15.0, cwd=None, env=None):
+            calls["cmd"] = cmd
+            return 0, json.dumps(receipt), ""
+
+        with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                mock.patch.object(knowledge.util, "run_cmd", side_effect=fake_run), \
+                mock.patch.object(knowledge, "_job_lookup", return_value={"ok": True, "status": "EXTRACTION_QUEUED"}):
+            result = knowledge.upload(args)
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["state"], "QUEUED")
+        cmd = calls["cmd"]
+        self.assertIn("--workspace", cmd)
+        self.assertIn(knowledge.NA_WORKSPACE, cmd)
+        self.assertIn(knowledge.NA_TASK, cmd)
+        self.assertIn(knowledge.NA_RUN, cmd)
+        self.assertIn(knowledge.NA_TOPIC, cmd)
+        self.assertIn(knowledge.NA_IP, cmd)
+        self.assertIn(knowledge.NA_SOURCE_KIND, cmd)
+
+    def test_upload_without_batch_id_fails(self) -> None:
+        args = upload_args("--file", "sample.md")
+        with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                mock.patch.object(knowledge.util, "run_cmd", return_value=(0, '{"ok": true}', "")):
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge.upload(args)
+        self.assertEqual(caught.exception.code, "UPLOAD_RECEIPT_INCOMPLETE")
+
+    def test_upload_failure_is_reported(self) -> None:
+        args = upload_args("--file", "sample.md")
+        with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                mock.patch.object(knowledge.util, "run_cmd", return_value=(1, "", "拒绝上传")):
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge.upload(args)
+        self.assertEqual(caught.exception.code, "UPLOAD_FAILED")
+
+    def test_missing_job_marks_partial(self) -> None:
+        receipt = {"ok": True, "batch_id": "b-1"}
+        args = upload_args("--file", "sample.md")
+        with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(receipt), "")), \
+                mock.patch.object(knowledge, "_job_lookup", return_value={"ok": False, "status": "NO_JOB"}):
+            result = knowledge.upload(args)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["state"], "PARTIAL")
+        self.assertEqual(result["code"], "EXTRACTION_JOB_NOT_FOUND")
+
+    def test_runtime_blocker_is_not_swallowed(self) -> None:
+        args = upload_args("--file", "sample.md")
+        blocker = runtime.ArkRuntimeError("BLOCKED_RUNTIME_UNAVAILABLE", "无运行时", "check")
+        with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                mock.patch.object(knowledge.runtime, "require", side_effect=blocker):
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge.upload(args)
+        self.assertEqual(caught.exception.code, "BLOCKED_RUNTIME_UNAVAILABLE")
+        self.assertEqual(caught.exception.stage, "runtime")
+
+    def test_unknown_knowledge_command_returns_usage(self) -> None:
+        args = upload_args()
+        args.knowledge_command = "delete"
+        with mock.patch.object(knowledge.util, "emit") as emit:
+            code = knowledge.run(args)
+        self.assertEqual(code, knowledge.util.EXIT_USAGE)
+        self.assertEqual(emit.call_args.args[0]["code"], "KNOWLEDGE_COMMAND_UNKNOWN")
+
+
+if __name__ == "__main__":
+    unittest.main()

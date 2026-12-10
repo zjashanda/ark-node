@@ -26,6 +26,12 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 VERSION = "time-lint 0.1.0"
 NOQA_MARKER = "noqa: time-lint"
 REPO_ROOT = Path(__file__).resolve().parent.parent

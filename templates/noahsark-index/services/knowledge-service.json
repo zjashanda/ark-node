@@ -2,7 +2,7 @@
   "schema": "ark.knowledge-service.v1",
   "id": "svc.knowledge-service",
   "title": "NoahsArk Knowledge Service（8091）",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "endpoint": "http://10.11.63.42:8091",
   "host": {
     "name": "bszT14",
@@ -17,16 +17,51 @@
   },
   "runtime": {
     "artifact": "arkks/server.py",
-    "artifact_sha256": "729e6b5e5e445896e0bce50a476c04b71ba246472df8c2e5e9d68c6f6bca03cd",
+    "artifact_sha256": "3d1deced547cc33390d6e8418367310936f75dc0c30696792f533c31d5d78c02",
     "unit_sha256": "c2e101a5ba45bbc3d87c135c633fb3e937a1229daf3d417dd68881aea7506770",
-    "config_sha256": "659d6975da2722a26aef2cd93112a7de79d78ee15c52a49ac748396bce772283",
-    "artifact_note": "2026-12-09 源码已迁入 ark-servers 单仓；节点工作副本为 /home/bszheng/ark-servers/services/knowledge-8091。",
+    "config_sha256": "74b9f69015172252bbe44ecd0512817bd53d3c80bc0a42e0ab67939f610d372b",
+    "artifact_note": "2026-12-10 本地 1.6.0 工作树：新增 capabilities、extraction job、review、lifecycle 与上传协议握手；节点工作副本为 /home/bszheng/ark-servers/services/knowledge-8091。",
     "source_repo": "zjashanda/ark-servers",
     "source_subdir": "services/knowledge-8091",
-    "source_commit": "da6c2f7f2800c3784905b764857f45e392e789c8",
-    "evidence": "2026-12-09 bszT14 ark-servers@da6c2f7 部署；8091 健康 version=1.5.0，deps 全 ok；8092 自描述 version=1.5.0，upstream_version=1.5.0"
+    "source_commit": "8286873e402e2792ca10e5006389719ae424f6d6",
+    "evidence": "2026-12-10 本地 1.6.0 工作树与全量测试；尚未部署或发布，部署后以节点回执替换此条。"
   },
-  "auth": {
+  "knowledge_upload_contract": {
+    "schema": "ark.knowledge-upload-contract.v1",
+    "protocol": "2.0.0",
+    "min_client_version": "2.0.0",
+    "command": "python -m ark_node knowledge upload --node <node> --workspace <ws> --task <task> --run <run> --agent-id <agent> --source-kind <kind> --file <path>",
+    "capability_endpoints": [
+      "GET {service:storage}/storage/v1/capabilities",
+      "GET {service:knowledge}/v1/capabilities"
+    ],
+    "capability_endpoint_resolution": "按 index.services 的 descriptor/discovery 和 L3 固定入口解析；descriptor 不复制私网字面量。",
+    "required_receipt": [
+      "batch_id",
+      "trace_id",
+      "snapshot_id",
+      "snapshot_sha256",
+      "extraction_job_id",
+      "state"
+    ],
+    "state_flow": [
+      "knowledge_group",
+      "blob",
+      "batch",
+      "sealed",
+      "extraction_job",
+      "candidate",
+      "review_request",
+      "promotion",
+      "entry"
+    ],
+    "retired_entrypoints": {
+      "POST /v1/proposals": "410 proposal_deprecated（仅历史只读）",
+      "POST /v1/candidates": "仅提炼服务可调用，必须绑定 extraction job + provenance",
+      "PUT /storage/v1/objects/*": "409 knowledge_upload_path_retired（仅历史只读）"
+    },
+    "rule": "唯一上传入口是 ark-node knowledge upload；上传后必须回读 extraction job。禁止用旧 proposal、direct candidate 或 objects 新写入制造第二份证据。"
+  },  "auth": {
     "mode": "bearer",
     "header": "Authorization",
     "scheme": "Bearer",
@@ -42,6 +77,7 @@
       "status": "verified",
       "public_api": [
         "GET /healthz",
+        "GET /v1/capabilities",
         "GET /v1/search",
         "GET /v1/entries/{entry_id}",
         "GET /v1/documents/{doc_id}",
@@ -97,65 +133,6 @@
           "带 write token 查询 200，行为未回归"
         ],
         "note": "重载后发生 1 次同步 pull，拉到同一 commit，head 未变，索引仍 fresh、degraded=[]"
-      }
-    },
-    "anonymous_proposal": {
-      "schema": "ark.service-anonymous-proposal.v1",
-      "status": "verified",
-      "endpoint": "POST /v1/proposals",
-      "allowed_status": [
-        "pending"
-      ],
-      "required_fields": [
-        "provenance.issue",
-        "provenance.run",
-        "provenance.agent",
-        "provenance.node",
-        "evidence[].kind",
-        "evidence[].ref",
-        "evidence[].bytes",
-        "evidence[].sha256",
-        "request_id",
-        "idempotency_key"
-      ],
-      "gates": {
-        "lan_source": "来源 IP 必须命中已批准局域网网段（auth.anonymous_nets），否则 401。",
-        "evidence": "evidence 缺失或缺 bytes/sha256 一律 4xx，不落候选。",
-        "idempotency": "相同 idempotency_key 不产生重复 proposal，重复提交返回已有 proposal_id。",
-        "status": "新建状态只能是 pending；匿名不得 review/accept/reject/close/promote。",
-        "quota": "请求体上限、分页上限、来源速率（每分钟）与 outbox 待审总量上限，超限 429。",
-        "audit": "日志只记录 proposal_id、来源、provenance 标识与状态码，不记录正文与任何凭据。"
-      },
-      "forbidden": [
-        "review",
-        "accept",
-        "reject",
-        "close",
-        "promote",
-        "sync",
-        "admin"
-      ],
-      "service_change": {
-        "required": true,
-        "scope": "arkks 认证中间件：公开路由名单扩展 + auth.public_read / auth.anonymous_proposal / auth.anonymous_nets 三个开关（默认 false）+ 匿名 proposal 门禁。",
-        "doc": "docs/kb-anonymous-read-change.md",
-        "verification": "重载后匿名 GET 4 类 200、匿名 POST pending 201、匿名 close/sync/admin 401/403，才把 status 改 verified。",
-        "rollback": "开关回 false 并重启服务，路由恢复全量 Bearer；无数据迁移。"
-      },
-      "verified_20261118": {
-        "state": "verified",
-        "verified_at": "2026-11-18 17:23:10",
-        "service_version": "1.0.0",
-        "receipt": "NOAH-191/receipts/reload-8091-verify.log",
-        "receipt_sha256": "cf5b5e59754b0bad8936c70f4c1815437f65998d20fb930c010562776489cc07",
-        "checks": [
-          "匿名 POST /v1/proposals 201，状态 pending，proposal_id 稳定",
-          "同一 idempotency_key 重复提交 200 created=false、proposal_id 相同",
-          "缺 provenance/evidence、evidence 无 bytes/sha256 一律 400，未落候选",
-          "匿名 POST /v1/proposals/{id}/close、/v1/sync/pull、/v1/hooks/ark-kb 均 401",
-          "待审总量与每分钟限流生效（429）"
-        ],
-        "note": "验收产生的 pending 提案保留在 outbox，等待人工审核，不自动 promote"
       }
     }
   },
@@ -339,7 +316,7 @@
       "consistency": "source_commit == indexed_commit 且 freshness=fresh 才能当权威依据；不等即 STALE_INDEX。",
       "status_api": "GET /v1/sync/status（read）"
     },
-    "write_path_rule": "健康 200 只证明可读；写链路必须由 POST /v1/proposals 返回 proposal_id（201 新建 / 200 幂等）、pending 状态与审核回执证明。",
+    "write_path_rule": "健康 200 只证明可读；写链路必须由 ark-node knowledge upload 完成 8090 batch/seal 并回读 8091 extraction job（QUEUED 或后续状态）。旧 POST /v1/proposals、direct candidate 与 objects 新写入均已退役，只能只读兼容。",
     "stop_conditions": [
       "BLOCKED_KB_UNAVAILABLE",
       "BLOCKED_KB_AUTH",
@@ -389,12 +366,76 @@
       "note": "返回 kb.sqlite 文档行（只回标量字段）与 citation；结构探测失败 503。"
     },
     {
-      "name": "提交 proposal",
+      "name": "提交 proposal（已退役）",
       "method": "POST",
       "path": "/v1/proposals",
+      "scope": "legacy",
+      "verified": "retired",
+      "note": "410 proposal_deprecated；仅历史只读兼容，不得新写入。唯一入口是 ark-node knowledge upload。"
+    },
+    {
+      "name": "知识上传能力握手",
+      "method": "GET",
+      "path": "/v1/capabilities",
       "scope": "anonymous",
-      "verified": "node-receipt",
-      "note": "匿名可创建 pending（需 provenance/evidence/幂等键，来源须命中局域网网段）；带 write token 仍可创建并管理；审核/关闭必须带 token。"
+      "verified": "local-tests",
+      "note": "返回 knowledge_upload_protocol=2.0.0、min_client_version、active/legacy entrypoints；客户端低于最低版本必须停止。"
+    },
+    {
+      "name": "生命周期查询",
+      "method": "GET",
+      "path": "/v1/lifecycle",
+      "scope": "read",
+      "verified": "local-tests",
+      "note": "返回上传、提炼、审核、入库四段事实；支持 node/workspace/task_id/trace_id/group_id/snapshot_id/state/legacy 筛选。8093 只读消费，不按路径猜事实。"
+    },
+    {
+      "name": "领取提炼任务",
+      "method": "POST",
+      "path": "/v1/extraction-jobs/claim",
+      "scope": "write",
+      "verified": "local-tests",
+      "note": "body {job_id}；返回 lease_id，同一 job 只能一个 active lease。"
+    },
+    {
+      "name": "开始提炼",
+      "method": "POST",
+      "path": "/v1/extraction-jobs/{job_id}/start",
+      "scope": "write",
+      "verified": "local-tests",
+      "note": "body {lease_id}；租约不符返回 409。"
+    },
+    {
+      "name": "完成提炼",
+      "method": "POST",
+      "path": "/v1/extraction-jobs/{job_id}/complete",
+      "scope": "write",
+      "verified": "local-tests",
+      "note": "body {lease_id, candidate_ids, coverage}；coverage 必须完整，否则不得标记完成。"
+    },
+    {
+      "name": "评审请求查询",
+      "method": "GET",
+      "path": "/v1/review-requests",
+      "scope": "read",
+      "verified": "local-tests",
+      "note": "按 candidate_id/state 查询；candidate 创建后同一 revision 只能有一个有效 review request。"
+    },
+    {
+      "name": "评审决定",
+      "method": "POST",
+      "path": "/v1/reviews/{review_id}/decision",
+      "scope": "write",
+      "verified": "local-tests",
+      "note": "approved/rejected/needs_more_evidence；只有审核角色可调用，智能体不得代替 Mika 批准。"
+    },
+    {
+      "name": "执行 promotion",
+      "method": "POST",
+      "path": "/v1/promotion",
+      "scope": "write",
+      "verified": "local-tests",
+      "note": "只处理 approved candidate；写分支、提交、sync、回读 entry，禁止直推 main。"
     },
     {
       "name": "proposal 列表与详情",
@@ -445,15 +486,15 @@
       "note": "返回 8090/8091 的入口形式与鉴权方式，供新节点自举；不返回内网地址字面量。"
     },
     {
-      "name": "创建知识候选",
+      "name": "提炼服务创建候选（受控）",
       "method": "POST",
       "path": "/v1/candidates",
       "scope": "write",
       "verified": "node-receipt",
-      "note": "X-Ark-Actor 必填（bszT14/linux003），来源须命中局域网网段。仅 bszT14/linux003 等已批准节点可建；来源须命中局域网网段；body 含 type/title/claim/scope/provenance/evidence(uri,bytes,sha256)/value_score/duplicate_comparison；新建状态 READY_FOR_MIKA。"
+      "note": "X-Ark-Actor 必填，来源须命中已批准节点网段。新 candidate 必须带 provenance.kind=knowledge_group，并绑定 group_id、batch_id、snapshot_id、snapshot_sha256、trace_id、node 与 extraction_job_id；8091 校验 job 一致后才接受，投影状态 READY_FOR_REVIEW。"
     },
     {
-      "name": "候选列表与详情",
+      "name": "候选列表与详情（V2 投影）",
       "method": "GET",
       "path": "/v1/candidates",
       "scope": "read",
@@ -466,7 +507,7 @@
       "path": "/v1/candidates/{candidate_id}/decision",
       "scope": "write",
       "verified": "node-receipt",
-      "note": "人工审批唯一入口：X-Ark-Actor: Mika；body {decision: approved|rejected|needs_more_evidence, message_id, candidate_sha256, note}；digest 不符即拒绝；返回 MIKA_APPROVED/REJECTED/NEEDS_MORE_EVIDENCE。 审核统一进「知识审核」项目（project id 4fc47d41-dade-429d-b55a-c7b4798d56f4）：一条候选一个 Issue，标题「[待审] <candidate_id 前8位> · <标题> · 价值分 X」，指派审批人，属性「审核状态」置 待审；正文含 candidate_id、candidate_sha256、证据(uri/bytes/sha256)、价值分、scope、来源、影响范围；审批人在 Issue 评论回「批准知识 <id>」，Mika 调 decision 后改属性并贴 promotion commit 与 sync 状态；归档时属性置 已归档；审批记录以 candidate_id + 审核 Issue id + promotion commit 为准。 任务直接在任意 Mika 对话里下达，不要求固定会话；Mika 收到即建 Issue 并回编号与链接，聊天里只留一句摘要，Issue 是唯一执行账本；没有可用对话时退回 Issue 收件箱并指派执行方。"
+      "note": "人工审批唯一入口：X-Ark-Actor: Mika；body {decision: approved|rejected|needs_more_evidence, message_id, candidate_sha256, note}；digest 不符即拒绝；V2 投影返回 review_state=APPROVED/REJECTED/CHANGES_REQUESTED，legacy_state 仅用于兼容旧记录。审核统一进「知识审核」项目（project id 4fc47d41-dade-429d-b55a-c7b4798d56f4）：一条候选一个 Issue，标题「[待审] <candidate_id 前8位> · <标题> · 价值分 X」，指派审批人，属性「审核状态」置 待审；正文含 candidate_id、candidate_sha256、证据(uri/bytes/sha256)、价值分、scope、来源、影响范围；审批人在 Issue 评论回「批准知识 <id>」，Mika 调 decision 后改属性并贴 promotion commit 与 sync 状态；归档时属性置 已归档；审批记录以 candidate_id + 审核 Issue id + promotion commit 为准。任务直接在任意 Mika 对话里下达，不要求固定会话；Mika 收到即建 Issue 并回编号与链接，聊天里只留一句摘要，Issue 是唯一执行账本；没有可用对话时退回 Issue 收件箱并指派执行方。"
     },
     {
       "name": "promotion 回执",
@@ -474,7 +515,7 @@
       "path": "/v1/candidates/{candidate_id}/promotion-packet",
       "scope": "read",
       "verified": "node-receipt",
-      "note": "仅 MIKA_APPROVED 可生成；返回 run.receipt.v1 结构（候选、证据、审批人、提交与分支信息），供 promote-approved-receipt.py 使用。"
+      "note": "仅 review_state=APPROVED 可生成；返回 run.receipt.v1 结构（候选、证据、审批人、提交与分支信息），供 promote-approved-receipt.py 使用。"
     },
     {
       "name": "promotion 状态",
@@ -561,13 +602,13 @@
   },
   "source_of_truth": {
     "repo": "zjashanda/ark-kb",
-    "role": "Git 是唯一真源；服务只是查询前端与 proposal 收集口，不改变真源。",
+    "role": "Git 是唯一真源；服务只提供查询、统一知识 intake 与只读生命周期投影，不改变真源。",
     "index_paths": [
       "entries/",
       "index/",
       "registry/"
     ],
-    "pending_semantics": "proposal 在 accepted 之前只是 pending，不得当 active 使用，也不得写进 index 当可用知识。"
+    "pending_semantics": "历史 proposal 只读并标记 LEGACY_PROPOSAL；新知识必须经 batch/seal、extraction job、candidate 和 review_request，未审核不得当 active 使用。"
   },
   "backup": {
     "enabled": false,
@@ -598,14 +639,14 @@
       "healthz-200",
       "search-200",
       "entry-detail-200",
-      "proposal-201-idempotent-200",
-      "proposal-close-200",
+      "legacy-proposal-history-readonly",
+      "legacy-proposal-close-auth-required",
       "sync-status-200",
       "sync-pull-200",
       "webhook-202",
       "bearer-token-401",
       "scope-403",
-      "invalid-proposal-400",
+      "legacy-invalid-proposal-400",
       "systemd-autostart",
       "candidates-create-201",
       "candidates-decision-mika-200",
@@ -625,12 +666,12 @@
     "任务开始先查知识：GET /healthz 确认服务可用与 freshness，再按设备/项目/固件/能力检索；没有命中就如实记录未命中。",
     "记录 knowledge_snapshot：service_version、source_commit、indexed_commit、freshness、用到的 entry_ids、recorded_at。",
     "执行中用 active 条目；pending 只能当线索，不能当结论。",
-    "执行后把新经验整理成 proposal（author 写 agent 名，evidence 带 uri/bytes/sha256），不直接改 ark-kb。",
+    "执行后把新经验整理成知识包，统一走 `ark-node knowledge upload`（author/agent、source_kind、evidence 带 uri/bytes/sha256），上传后回读 extraction job；不直接改 ark-kb。",
     "服务 stale 或不可用时按降级规则处理；高风险任务必须 BLOCKED_KB_STALE / BLOCKED_KB_UNAVAILABLE，不得用过期知识开工。"
   ],
   "kb_writeback": [
-    "proposal：执行侧提交草稿，服务只追加 outbox，不写台账。",
-    "审核：人或有权限的智能体核对证据，关闭为 accepted 或 rejected；pending 不得当 active。",
+    "上传：执行侧只调 ark-node knowledge upload，完成 8090 batch/seal 并回读 8091 extraction job；旧 proposal 只读。",
+    "提炼/审核：提炼服务生成 candidate，审核角色在 review_request 上批准或打回；pending 不得当 active。",
     "Git commit / PR：条目录入 ark-kb（entries + index），走正常评审与提交。",
     "增量索引：服务下一次 pull（900 秒）或 webhook 后刷新，source_commit 跟上 Git，indexed_commit 记录建索引的提交。"
   ],
@@ -638,16 +679,18 @@
     "schema": "ark.knowledge-candidates.v1",
     "status": "verified",
     "states": [
-      "READY_FOR_MIKA",
-      "MIKA_APPROVED",
-      "REJECTED",
+      "READY_FOR_REVIEW",
+      "APPROVED",
+      "REJECTED_REMEDIABLE",
+      "REJECTED_FINAL",
       "NEEDS_MORE_EVIDENCE",
+      "DUPLICATE",
       "PROMOTING",
       "COMMITTED",
       "INDEXING",
       "ACTIVE"
     ],
-    "state_rule": "只有 MIKA_APPROVED 之后才允许 promotion；REJECTED / NEEDS_MORE_EVIDENCE 不得进入 ark-kb。",
+    "state_rule": "对外只暴露 candidate_state/review_state/promotion_state 投影；只有 review_state=APPROVED 之后才允许 promotion，REJECTED_REMEDIABLE / REJECTED_FINAL / NEEDS_MORE_EVIDENCE / DUPLICATE 不得进入 ark-kb。legacy_state 仅供历史兼容，不得作为新流程判断依据。",
     "notification": {
       "scanner": "bszT14 noahsark-curator-scan.timer（每小时）",
       "assignee": "人工审批人（Multica member）",

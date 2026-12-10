@@ -6,6 +6,14 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(dirname "$here")"
 
+if [[ -x "$here/ark-python.sh" ]]; then
+  exec "$here/ark-python.sh" -m ark_node "$@"
+fi
+if [[ "${ARK_NODE_ALLOW_SYSTEM_PYTHON:-0}" != "1" ]]; then
+  echo "ark-node: 未找到统一运行时。请先执行 bin/ark-runtime-bootstrap.sh，或显式设置 ARK_NODE_ALLOW_SYSTEM_PYTHON=1 仅供诊断" >&2
+  exit 2
+fi
+
 PY="${ARK_NODE_PYTHON:-python3}"
 if ! command -v "$PY" >/dev/null 2>&1; then
   echo "ark-node: 找不到 $PY，请安装 Python 3.8+ 或用 ARK_NODE_PYTHON 指定解释器" >&2

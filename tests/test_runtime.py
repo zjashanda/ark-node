@@ -1,0 +1,167 @@
+"""统一运行时契约单元测试（标准库 unittest）。"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+from ark_node import runtime
+
+
+class RuntimeContractTests(unittest.TestCase):
+    def test_runtime_root_uses_current_linux_home(self) -> None:
+        with mock.patch.object(runtime.util, "is_windows", return_value=False), mock.patch.dict(
+            os.environ, {"HOME": "/home/administrator"}, clear=False
+        ):
+            self.assertEqual(
+                runtime.runtime_root(),
+                Path("/home/administrator/workspace/runtime").resolve(),
+            )
+
+    def test_explicit_runtime_root_wins(self) -> None:
+        with mock.patch.object(runtime.util, "is_windows", return_value=False), mock.patch.dict(
+            os.environ, {"HOME": "/home/administrator", "ARK_RUNTIME_ROOT": "/srv/ark-runtime"}, clear=False
+        ):
+            self.assertEqual(
+                runtime.runtime_root(),
+                Path("/srv/ark-runtime").resolve(),
+            )
+
+    def test_runtime_pythonpath_exposes_ark_node_and_sibling_lstest(self) -> None:
+        value = runtime._runtime_pythonpath()
+        parts = value.split(__import__("os").pathsep)
+        self.assertIn(str(runtime.util.repo_root()), parts)
+        sibling = runtime.util.repo_root().parent / "lstest"
+        if sibling.is_dir():
+            self.assertIn(str(sibling.parent), parts)
+
+    def test_version_tuple_parses_plain_and_prerelease_versions(self) -> None:
+        self.assertEqual(runtime._version_tuple("3.10.11"), (3, 10, 11))
+        self.assertEqual(runtime._version_tuple("3.10.0rc2"), (3, 10, 0))
+        self.assertEqual(runtime._version_tuple("Python 3.11.9"), (3, 11, 9))
+        self.assertEqual(runtime._version_tuple("not-a-version"), (0, 0, 0))
+
+    def test_select_platform_requires_complete_entry(self) -> None:
+        manifest = {"platforms": {"windows-x86_64": {"python_version": "3.10.11"}}}
+        key, entry = runtime.select_platform(manifest, "windows-x86_64")
+        self.assertEqual(key, "windows-x86_64")
+        self.assertEqual(entry["python_version"], "3.10.11")
+        with self.assertRaises(runtime.ArkRuntimeError) as caught:
+            runtime.select_platform(manifest, "linux-x86_64")
+        self.assertEqual(caught.exception.code, runtime.CODE_UNAVAILABLE)
+
+    def test_safe_zip_rejects_parent_traversal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "unsafe.zip"
+            with zipfile.ZipFile(archive, "w") as zf:
+                zf.writestr("../escape.txt", "bad")
+            with self.assertRaises(runtime.ArkRuntimeError) as caught:
+                runtime._safe_extract_zip(archive, Path(tmp) / "out")
+            self.assertEqual(caught.exception.code, runtime.CODE_ARTIFACT)
+            self.assertFalse((Path(tmp) / "escape.txt").exists())
+
+    def test_safe_tar_allows_internal_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "runtime.tar.gz"
+            with tarfile.open(archive, "w:gz") as tf:
+                payload = b"python-binary"
+                info = tarfile.TarInfo("python/bin/python3.11")
+                info.size = len(payload)
+                tf.addfile(info, io.BytesIO(payload))
+                link = tarfile.TarInfo("python/bin/python3")
+                link.type = tarfile.SYMTYPE
+                link.linkname = "python3.11"
+                tf.addfile(link)
+            out = Path(tmp) / "out"
+            try:
+                runtime._safe_extract_tar(archive, out)
+            except OSError as exc:
+                self.skipTest(f"platform cannot create symlink: {exc}")
+            self.assertTrue((out / "python/bin/python3").is_symlink())
+            self.assertEqual((out / "python/bin/python3").read_bytes(), b"python-binary")
+
+    def test_safe_tar_rejects_escaping_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "unsafe.tar.gz"
+            with tarfile.open(archive, "w:gz") as tf:
+                link = tarfile.TarInfo("python/bin/python3")
+                link.type = tarfile.SYMTYPE
+                link.linkname = "../../../escape"
+                tf.addfile(link)
+            with self.assertRaises(runtime.ArkRuntimeError) as caught:
+                runtime._safe_extract_tar(archive, Path(tmp) / "out")
+            self.assertEqual(caught.exception.code, runtime.CODE_ARTIFACT)
+
+    def test_safe_tar_rejects_hardlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "hardlink.tar.gz"
+            with tarfile.open(archive, "w:gz") as tf:
+                info = tarfile.TarInfo("python/bin/python3.11")
+                info.size = 1
+                tf.addfile(info, io.BytesIO(b"x"))
+                link = tarfile.TarInfo("python/bin/python3")
+                link.type = tarfile.LNKTYPE
+                link.linkname = "python/bin/python3.11"
+                tf.addfile(link)
+            with self.assertRaises(runtime.ArkRuntimeError) as caught:
+                runtime._safe_extract_tar(archive, Path(tmp) / "out")
+            self.assertEqual(caught.exception.code, runtime.CODE_ARTIFACT)
+
+    def test_check_rejects_runtime_version_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            requirements = root / "runtime.lock"
+            requirements.write_text("", encoding="ascii")
+            digest = hashlib.sha256(requirements.read_bytes()).hexdigest()
+            manifest = {
+                "runtime_version": "runtime-new",
+                "requirements": {"path": str(requirements), "sha256": digest},
+            }
+            current = {
+                "schema": runtime.SCHEMA_CURRENT,
+                "runtime_version": "runtime-old",
+                "venv_python": sys.executable,
+                "requirements_sha256": digest,
+            }
+            (root / "current.json").write_text(json.dumps(current), encoding="utf-8")
+            result = runtime._check_runtime(
+                root, manifest, str(root), str(requirements), skip_pip=True,
+            )
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["code"], runtime.CODE_LOCK)
+
+    def test_check_accepts_matching_current_pointer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            requirements = root / "runtime.lock"
+            requirements.write_text("", encoding="ascii")
+            digest = hashlib.sha256(requirements.read_bytes()).hexdigest()
+            manifest = {
+                "runtime_version": "runtime-current",
+                "requirements": {"path": str(requirements), "sha256": digest},
+            }
+            current = {
+                "schema": runtime.SCHEMA_CURRENT,
+                "runtime_version": "runtime-current",
+                "venv_python": sys.executable,
+                "requirements_sha256": digest,
+            }
+            (root / "current.json").write_text(json.dumps(current), encoding="utf-8")
+            result = runtime._check_runtime(
+                root, manifest, str(root), str(requirements), skip_pip=True,
+            )
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["code"], "OK")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,630 @@
+"""统一执行环境：便携 Python、隔离 venv、依赖锁和运行时指针。
+
+设计边界
+--------
+* ``ark-node env`` 只同步环境变量；本模块只管理 Python 运行时和依赖。
+* 默认不信任系统 Python。系统 Python 只有在显式 ``source=system`` 且版本、
+  依赖校验都通过时才可使用。
+* ``current.json`` 只是一个原子指针。升级和回滚只切换指针，不覆盖旧运行时。
+* 所有下载先校验 bytes 和 SHA-256，再解压；任何失败都 fail-closed。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Any, Optional
+
+from . import identity, util
+
+SCHEMA_LOCK = "ark.runtime.lock.v1"
+SCHEMA_CURRENT = "ark.runtime.current.v1"
+SCHEMA_CHECK = "ark.runtime-check.v1"
+MIN_PYTHON = "3.10.0"
+
+CODE_UPGRADE = "RUNTIME_UPGRADE_REQUIRED"
+CODE_UNAVAILABLE = "BLOCKED_RUNTIME_UNAVAILABLE"
+CODE_LOCK = "RUNTIME_LOCK_MISMATCH"
+CODE_VERIFY = "RUNTIME_VERIFY_FAILED"
+CODE_ARTIFACT = "RUNTIME_ARTIFACT_SHA_MISMATCH"
+
+
+class ArkRuntimeError(RuntimeError):
+    def __init__(self, code: str, detail: str, stage: str = "runtime") -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+        self.stage = stage
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"ok": False, "code": self.code, "stage": self.stage, "detail": self.detail}
+
+
+def runtime_root(value: Optional[str] = None) -> Path:
+    """返回统一运行时根目录；测试和节点都可用环境变量覆盖。"""
+    raw = value or os.environ.get("ARK_RUNTIME_ROOT")
+    if raw:
+        return Path(raw).expanduser().resolve()
+    if util.is_windows():
+        return Path(r"D:\\zhsh\\workspace\\runtime")
+    home = os.environ.get("HOME") or str(Path.home())
+    return (Path(home).expanduser() / "workspace" / "runtime").resolve()
+
+
+def _lock_candidates(value: Optional[str] = None) -> list[Path]:
+    if value:
+        return [Path(value).expanduser()]
+    env = os.environ.get("ARK_RUNTIME_LOCK")
+    if env:
+        return [Path(env).expanduser()]
+    repo = util.repo_root()
+    roots: list[Path] = []
+    for base in [Path.cwd(), *Path.cwd().parents, repo, *repo.parents]:
+        candidate = base / "runtime.lock.json"
+        if candidate not in roots:
+            roots.append(candidate)
+    return roots
+
+
+def lock_path(value: Optional[str] = None) -> Path:
+    for candidate in _lock_candidates(value):
+        if candidate.is_file():
+            return candidate.resolve()
+    return _lock_candidates(None)[0].resolve()
+
+
+def _read_json_source(source: str | Path, timeout: float = 30.0) -> tuple[dict[str, Any], str]:
+    text = str(source)
+    if text.startswith(("http://", "https://")):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(text, headers={"Cache-Control": "no-cache"}), timeout=timeout) as response:
+                data = response.read()
+        except Exception as exc:  # noqa: BLE001
+            raise ArkRuntimeError(CODE_UNAVAILABLE, f"读取运行时清单失败：{text}: {exc}", "manifest") from exc
+        base = text.rsplit("/", 1)[0] + "/"
+    else:
+        path = Path(text).expanduser().resolve()
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise ArkRuntimeError(CODE_UNAVAILABLE, f"读取运行时清单失败：{path}: {exc}", "manifest") from exc
+        base = str(path.parent) + "/"
+    try:
+        payload = json.loads(data.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ArkRuntimeError(CODE_VERIFY, f"运行时清单不是有效 JSON：{source}: {exc}", "manifest") from exc
+    if not isinstance(payload, dict):
+        raise ArkRuntimeError(CODE_VERIFY, "运行时清单必须是 JSON 对象", "manifest")
+    return payload, base
+
+
+def load_manifest(source: Optional[str] = None, timeout: float = 30.0) -> tuple[dict[str, Any], str, str]:
+    """加载 runtime.lock.json，返回 (manifest, base, source)。"""
+    path = lock_path(source)
+    manifest, base = _read_json_source(path, timeout=timeout)
+    if manifest.get("schema") != SCHEMA_LOCK:
+        raise ArkRuntimeError(CODE_VERIFY, f"运行时清单 schema 不是 {SCHEMA_LOCK}", "manifest")
+    return manifest, base, str(path)
+
+
+def platform_key() -> str:
+    name = identity.detect_platform()
+    machine = (platform.machine() or "").lower()
+    if machine in ("amd64", "x86_64", "x64"):
+        arch = "x86_64"
+    elif machine in ("aarch64", "arm64"):
+        arch = "aarch64"
+    elif machine in ("x86", "i386", "i686"):
+        arch = "x86"
+    else:
+        arch = machine or "unknown"
+    return f"{name}-{arch}"
+
+
+def select_platform(manifest: dict[str, Any], key: Optional[str] = None) -> tuple[str, dict[str, Any]]:
+    wanted = key or platform_key()
+    platforms = manifest.get("platforms")
+    if not isinstance(platforms, dict) or not platforms:
+        raise ArkRuntimeError(CODE_UNAVAILABLE, "运行时清单缺少 platforms", "manifest")
+    entry = platforms.get(wanted)
+    if not isinstance(entry, dict):
+        raise ArkRuntimeError(CODE_UNAVAILABLE, f"没有平台运行时：{wanted}", "manifest")
+    return wanted, entry
+
+
+def _version_tuple(text: str) -> tuple[int, int, int]:
+    import re
+    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", str(text or ""))
+    if not match:
+        return (0, 0, 0)
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+
+
+def _sha256_file(path: Path) -> str:
+    return util.sha256_file(path)
+
+
+def _current_path(root: Path) -> Path:
+    return root / "current.json"
+
+
+def read_current(root: Optional[Path] = None) -> dict[str, Any] | None:
+    path = _current_path(root or runtime_root())
+    if not path.is_file():
+        return None
+    try:
+        payload = util.read_json(path)
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _python_exe_from_current(current: dict[str, Any]) -> Path:
+    raw = str(current.get("venv_python") or current.get("python_exe") or "").strip()
+    return Path(raw).expanduser()
+
+
+def _requirements_path(manifest: dict[str, Any], base: str, override: Optional[str]) -> Path:
+    if override:
+        return Path(override).expanduser().resolve()
+    req = manifest.get("requirements") or {}
+    raw = str(req.get("path") or "requirements/runtime.lock").strip()
+    candidate = Path(raw).expanduser()
+    if candidate.is_absolute():
+        return candidate
+    base_path = Path(base)
+    if base.startswith(("http://", "https://")):
+        raise ArkRuntimeError(CODE_UNAVAILABLE, "远程清单必须显式提供 --requirements 或使用本地仓库", "manifest")
+    return (base_path / candidate).resolve()
+
+
+def _runtime_pythonpath() -> str:
+    """暴露 ark-node 和同仓 lstest，保证启动器不依赖当前工作目录。"""
+    node_root = util.repo_root()
+    parts = [str(node_root)]
+    repo_parent = node_root.parent
+    if (repo_parent / "lstest").is_dir():
+        parts.append(str(repo_parent))
+    inherited = os.environ.get("PYTHONPATH", "").strip()
+    if inherited:
+        parts.append(inherited)
+    return os.pathsep.join(parts)
+
+
+def _run_python(
+    python: Path,
+    args: list[str],
+    timeout: float = 60.0,
+    cwd: Optional[Path] = None,
+    env: Optional[dict[str, str]] = None,
+) -> tuple[int, str, str]:
+    code, out, err = util.run_cmd(
+        [str(python), *args],
+        timeout=timeout,
+        cwd=str(cwd) if cwd else None,
+        env=env,
+    )
+    return code, out, err
+
+
+def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements_override: Optional[str] = None,
+                   skip_pip: bool = False) -> dict[str, Any]:
+    blockers: list[dict[str, str]] = []
+    current = read_current(root)
+    if not current:
+        return {
+            "schema": SCHEMA_CHECK, "ok": False, "code": CODE_UNAVAILABLE,
+            "runtime_version": manifest.get("runtime_version"),
+            "python_version": "NA-PYTHON-NOT-READY", "source": "NA-RUNTIME-NOT-READY",
+            "blockers": [{"code": CODE_UNAVAILABLE, "detail": "current.json 不存在"}],
+        }
+    expected_version = str(manifest.get("runtime_version") or "")
+    if current.get("schema") != SCHEMA_CURRENT:
+        blockers.append({"code": CODE_UNAVAILABLE, "detail": "current.json schema 不正确"})
+    if expected_version and current.get("runtime_version") != expected_version:
+        blockers.append({"code": CODE_LOCK, "detail": f"current runtime {current.get('runtime_version')} != lock {expected_version}"})
+    python = _python_exe_from_current(current)
+    if not python.is_file():
+        blockers.append({"code": CODE_UNAVAILABLE, "detail": f"Python 不存在：{python}"})
+    version_text = None
+    if python.is_file():
+        rc, out, err = _run_python(python, ["--version"], timeout=15)
+        text = (out or err).strip()
+        version_text = text.split()[-1] if text else None
+        if rc != 0:
+            blockers.append({"code": CODE_VERIFY, "detail": f"Python 自检失败：{util.redact(text)}"})
+        elif _version_tuple(version_text or "") < _version_tuple(MIN_PYTHON):
+            blockers.append({"code": CODE_UPGRADE, "detail": f"Python {version_text} < {MIN_PYTHON}"})
+    req = _requirements_path(manifest, base, requirements_override)
+    expected_req_sha = str((manifest.get("requirements") or {}).get("sha256") or "").strip().lower()
+    if not req.is_file():
+        blockers.append({"code": CODE_LOCK, "detail": f"依赖锁不存在：{req}"})
+    else:
+        actual_req_sha = _sha256_file(req)
+        if expected_req_sha and actual_req_sha != expected_req_sha:
+            blockers.append({"code": CODE_LOCK, "detail": "requirements/runtime.lock SHA-256 不匹配"})
+        if current.get("requirements_sha256") and current["requirements_sha256"] != actual_req_sha:
+            blockers.append({"code": CODE_LOCK, "detail": "current requirements SHA-256 与锁文件不一致"})
+    if python.is_file() and not skip_pip:
+        rc, out, err = _run_python(python, ["-m", "pip", "check"], timeout=60)
+        if rc != 0:
+            blockers.append({"code": CODE_LOCK, "detail": f"pip check 失败：{util.redact((out or err).strip())[:500]}"})
+    import_checks = "NA-IMPORT-NOT-CHECKED"
+    if python.is_file():
+        import_code = "import ark_node"
+        if (util.repo_root().parent / "lstest").is_dir():
+            import_code += "; import lstest.scripts"
+        import_env = os.environ.copy()
+        import_env["PYTHONPATH"] = _runtime_pythonpath()
+        rc, out, err = _run_python(
+            python,
+            ["-c", import_code],
+            timeout=30,
+            cwd=util.repo_root(),
+            env=import_env,
+        )
+        if rc != 0:
+            import_checks = "FAILED"
+            blockers.append({
+                "code": CODE_VERIFY,
+                "detail": f"运行时导入自检失败：{util.redact((out or err).strip())[:500]}",
+            })
+        else:
+            import_checks = "OK"
+    source = str(current.get("source") or "portable")
+    result = {
+        "schema": SCHEMA_CHECK,
+        "ok": not blockers,
+        "code": blockers[0]["code"] if blockers else "OK",
+        "runtime_version": current.get("runtime_version") or expected_version,
+        "python_version": version_text or current.get("python_version") or "NA-PYTHON-VERSION",
+        "platform": current.get("platform") or platform_key(),
+        "arch": current.get("arch") or identity.detect_arch(),
+        "venv": current.get("venv") or "NA-VENV-NOT-RECORDED",
+        "python": str(python),
+        "source": source,
+        "lock_sha256": current.get("lock_sha256") or "NA-LOCK-SHA256",
+        "requirements_sha256": current.get("requirements_sha256") or "NA-REQUIREMENTS-SHA256",
+        "import_checks": import_checks,
+        "blockers": blockers,
+    }
+    return result
+
+
+def _download(uri: str, target: Path, expected_bytes: Optional[int], expected_sha: str,
+              timeout: float = 60.0) -> Path:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    total = 0
+    try:
+        with urllib.request.urlopen(urllib.request.Request(uri, headers={"Cache-Control": "no-cache"}), timeout=timeout) as response, target.open("wb") as handle:
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                handle.write(chunk)
+                digest.update(chunk)
+                total += len(chunk)
+    except Exception as exc:  # noqa: BLE001
+        target.unlink(missing_ok=True)
+        raise ArkRuntimeError(CODE_UNAVAILABLE, f"下载运行时失败：{uri}: {exc}", "download") from exc
+    if expected_bytes is not None and total != int(expected_bytes):
+        target.unlink(missing_ok=True)
+        raise ArkRuntimeError(CODE_ARTIFACT, f"运行时字节数 {total} != {expected_bytes}", "verify")
+    actual = digest.hexdigest()
+    if expected_sha and actual != expected_sha.lower():
+        target.unlink(missing_ok=True)
+        raise ArkRuntimeError(CODE_ARTIFACT, f"运行时 SHA-256 {actual} != {expected_sha}", "verify")
+    return target
+
+
+def _safe_extract_zip(archive: Path, destination: Path) -> None:
+    destination.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as zf:
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            parts = Path(name).parts
+            if not name or name.startswith("/") or ".." in parts:
+                raise ArkRuntimeError(CODE_ARTIFACT, f"不安全 zip 成员：{info.filename}", "extract")
+            target = destination / name
+            try:
+                target.resolve().relative_to(destination.resolve())
+            except ValueError as exc:
+                raise ArkRuntimeError(CODE_ARTIFACT, f"zip 路径越界：{info.filename}", "extract") from exc
+        zf.extractall(destination)
+
+
+def _safe_extract_tar(archive: Path, destination: Path) -> None:
+    destination.mkdir(parents=True, exist_ok=True)
+    root = destination.resolve()
+    with tarfile.open(archive, "r:*") as tf:
+        members = []
+        symlinks = []
+        for member in tf.getmembers():
+            name = member.name.replace("\\", "/")
+            parts = Path(name).parts
+            if not name or name.startswith("/") or ".." in parts:
+                raise ArkRuntimeError(CODE_ARTIFACT, f"不安全 tar 成员：{member.name}", "extract")
+            if member.isdir() or member.isfile():
+                target = (destination / name).resolve()
+                try:
+                    target.relative_to(root)
+                except ValueError as exc:
+                    raise ArkRuntimeError(CODE_ARTIFACT, f"tar 路径越界：{member.name}", "extract") from exc
+                members.append(member)
+                continue
+            if member.issym():
+                linkname = member.linkname or ""
+                if not linkname or linkname.startswith("/"):
+                    raise ArkRuntimeError(
+                        CODE_ARTIFACT,
+                        f"不安全 tar 软链接：{member.name} -> {member.linkname}",
+                        "extract",
+                    )
+                resolved = ((destination / name).parent / linkname).resolve()
+                try:
+                    resolved.relative_to(root)
+                except ValueError as exc:
+                    raise ArkRuntimeError(
+                        CODE_ARTIFACT,
+                        f"tar 软链接越界：{member.name} -> {member.linkname}",
+                        "extract",
+                    ) from exc
+                symlinks.append(member)
+                continue
+            if member.islnk():
+                raise ArkRuntimeError(CODE_ARTIFACT, f"不支持 tar 硬链接：{member.name}", "extract")
+            raise ArkRuntimeError(CODE_ARTIFACT, f"不支持 tar 成员类型：{member.name}", "extract")
+        tf.extractall(destination, members=members)
+        tf.extractall(destination, members=symlinks)
+
+def _extract(archive: Path, destination: Path) -> None:
+    if zipfile.is_zipfile(archive):
+        _safe_extract_zip(archive, destination)
+    else:
+        _safe_extract_tar(archive, destination)
+
+
+def _find_python(root: Path, entry: dict[str, Any]) -> Path:
+    explicit = str(entry.get("python_rel") or "").strip()
+    candidates = []
+    if explicit:
+        candidates.append(root / explicit)
+    candidates.extend([root / "python.exe", root / "bin" / "python3", root / "bin" / "python", root / "python" / "python.exe", root / "python" / "bin" / "python3"])
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    for candidate in root.rglob("python.exe" if util.is_windows() else "python3"):
+        if candidate.is_file():
+            return candidate.resolve()
+    raise ArkRuntimeError(CODE_ARTIFACT, f"运行时包内找不到 Python：{root}", "extract")
+
+
+def _prepare_embeddable(python: Path) -> None:
+    """为 Windows embeddable 包补上 venv/ensurepip 所需的 site 路径。
+
+    如果运行时包本身就是完整 Python，则此函数只会追加缺失的路径，不破坏
+    已有配置。真正的 venv/ensurepip 文件必须在构建产物中提供。
+    """
+    if not util.is_windows():
+        return
+    pth = next(iter(sorted(python.parent.glob("python*._pth"))), None)
+    if pth is None:
+        return
+    lines = pth.read_text(encoding="utf-8", errors="replace").splitlines()
+    changed = False
+    for required in ("Lib", "Lib\\site-packages", "import site"):
+        if required not in lines:
+            lines.append(required)
+            changed = True
+    if changed:
+        pth.write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+
+
+def _create_venv(python: Path, venv: Path, force: bool = False) -> Path:
+    if force and venv.exists():
+        shutil.rmtree(venv)
+    if not (venv / ("Scripts" if util.is_windows() else "bin") / ("python.exe" if util.is_windows() else "python")).exists():
+        rc, out, err = _run_python(python, ["-m", "venv", str(venv)], timeout=180)
+        if rc != 0:
+            raise ArkRuntimeError(CODE_VERIFY, f"创建 venv 失败：{util.redact((out or err).strip())[:800]}", "venv")
+    target = venv / ("Scripts/python.exe" if util.is_windows() else "bin/python")
+    if not target.is_file():
+        raise ArkRuntimeError(CODE_VERIFY, f"venv Python 不存在：{target}", "venv")
+    return target
+
+
+def _install_requirements(python: Path, requirements: Path, offline: bool = False,
+                          timeout: float = 600.0, find_links: Optional[Path] = None) -> None:
+    args = ["-m", "pip", "install", "--disable-pip-version-check", "-r", str(requirements)]
+    if find_links is not None and find_links.is_dir():
+        args.extend(["--find-links", str(find_links)])
+    if offline:
+        args.extend(["--no-index"])
+    rc, out, err = _run_python(python, args, timeout=timeout)
+    if rc != 0:
+        raise ArkRuntimeError(CODE_LOCK, f"安装运行时依赖失败：{util.redact((out or err).strip())[:1200]}", "dependencies")
+
+
+def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, requirements: Optional[str] = None,
+              offline: bool = False, force: bool = False, timeout: float = 120.0,
+              skip_install: bool = False) -> dict[str, Any]:
+    manifest, base, source_text = load_manifest(source, timeout=timeout)
+    run_root = root or runtime_root()
+    run_root.mkdir(parents=True, exist_ok=True)
+    key, entry = select_platform(manifest)
+    python_version = str(entry.get("python_version") or "3.10.11")
+    artifact = entry.get("artifact") or {}
+    if not isinstance(artifact, dict):
+        raise ArkRuntimeError(CODE_UNAVAILABLE, f"平台 {key} 缺少 artifact", "manifest")
+    artifact_uri = str(artifact.get("uri") or "").strip()
+    artifact_sha = str(artifact.get("sha256") or "").strip().lower()
+    if not artifact_uri or len(artifact_sha) != 64:
+        raise ArkRuntimeError(CODE_UNAVAILABLE, f"平台 {key} artifact URI/SHA 不完整", "manifest")
+    expected_bytes = artifact.get("bytes")
+    expected_bytes = int(expected_bytes) if expected_bytes is not None else None
+    req = _requirements_path(manifest, base, requirements)
+    req_sha = _sha256_file(req) if req.is_file() else ""
+    expected_req_sha = str((manifest.get("requirements") or {}).get("sha256") or "").strip().lower()
+    if not req.is_file():
+        raise ArkRuntimeError(CODE_LOCK, f"依赖锁不存在：{req}", "manifest")
+    if expected_req_sha and req_sha != expected_req_sha:
+        raise ArkRuntimeError(CODE_LOCK, "requirements/runtime.lock SHA-256 与清单不一致", "manifest")
+    current = read_current(run_root)
+    if current and not force:
+        check = _check_runtime(run_root, manifest, base, requirements, skip_pip=False)
+        if check.get("ok"):
+            return {**check, "reused": True, "manifest": source_text, "requirements": str(req)}
+    cache = run_root / "cache" / "runtime"
+    cache.mkdir(parents=True, exist_ok=True)
+    artifact_name = Path(artifact_uri.split("?", 1)[0]).name or f"runtime-{python_version}"
+    artifact_path = Path(artifact_name)
+    archive = cache / f"{artifact_path.stem}-{artifact_sha[:12]}{artifact_path.suffix}"
+    if not archive.is_file() or _sha256_file(archive) != artifact_sha:
+        if offline:
+            raise ArkRuntimeError(CODE_UNAVAILABLE, f"离线模式缺少运行时缓存：{archive}", "download")
+        _download(artifact_uri, archive, expected_bytes, artifact_sha, timeout=timeout)
+    else:
+        archive = archive
+    run_version = str(manifest.get("runtime_version") or f"{python_version}-{artifact_sha[:12]}")
+    python_series = ".".join(python_version.split(".")[:2]) or "3.10"
+    python_root = run_root / "python" / python_series / run_version
+    stamp = f"{os.getpid()}-{util.now_stamp()}"
+    temp_dir = run_root / "cache" / f".extract-{stamp}"
+    try:
+        if force and python_root.exists():
+            shutil.rmtree(python_root)
+        if not python_root.is_dir() or force:
+            temp_dir.mkdir(parents=True, exist_ok=False)
+            _extract(archive, temp_dir)
+            archive_root = str(entry.get("archive_root") or "").strip()
+            extracted = temp_dir / archive_root if archive_root else temp_dir
+            if not extracted.is_dir():
+                raise ArkRuntimeError(CODE_ARTIFACT, f"运行时包缺少 archive_root：{archive_root}", "extract")
+            python_root.parent.mkdir(parents=True, exist_ok=True)
+            if python_root.exists():
+                shutil.rmtree(python_root)
+            os.replace(extracted, python_root)
+        python = _find_python(python_root, entry)
+        _prepare_embeddable(python)
+        venv = run_root / "venvs" / "noahsark"
+        venv_python = _create_venv(python, venv, force=force)
+        if not skip_install:
+            _install_requirements(
+                venv_python, req, offline=offline,
+                find_links=python_root / "wheelhouse",
+            )
+        lock_sha = _sha256_file(Path(source_text)) if not str(source_text).startswith(("http://", "https://")) else artifact_sha
+        previous = []
+        if current and current.get("runtime_version") != run_version:
+            previous = list(current.get("history") or [])
+            previous.append({key: current[key] for key in ("runtime_version", "venv", "venv_python", "python_exe", "platform", "arch", "requirements_sha256", "lock_sha256", "switched_at") if key in current})
+        record = {
+            "schema": SCHEMA_CURRENT,
+            "runtime_version": run_version,
+            "python_version": python_version,
+            "platform": key,
+            "arch": identity.detect_arch(),
+            "python_exe": str(python),
+            "venv": str(venv),
+            "venv_python": str(venv_python),
+            "source": "portable",
+            "artifact_sha256": artifact_sha,
+            "artifact_bytes": expected_bytes,
+            "lock_sha256": lock_sha,
+            "requirements_sha256": req_sha,
+            "installed_at": util.now_display(),
+            "switched_at": util.now_display(),
+            "history": previous[-10:],
+        }
+        util.atomic_write_json(_current_path(run_root), record, 0o600)
+        check = _check_runtime(run_root, manifest, base, requirements, skip_pip=skip_install)
+        return {**check, "reused": False, "manifest": source_text, "requirements": str(req), "current": str(_current_path(run_root))}
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def rollback(root: Optional[Path] = None, manifest_source: Optional[str] = None,
+             version: Optional[str] = None, requirements: Optional[str] = None) -> dict[str, Any]:
+    run_root = root or runtime_root()
+    current = read_current(run_root)
+    if not current:
+        raise ArkRuntimeError(CODE_UNAVAILABLE, "current.json 不存在，不能回滚", "rollback")
+    history = list(current.get("history") or [])
+    if not history:
+        raise ArkRuntimeError(CODE_UNAVAILABLE, "没有可回滚的历史运行时", "rollback")
+    if version:
+        index = next((i for i, item in enumerate(history) if item.get("runtime_version") == version), None)
+        if index is None:
+            raise ArkRuntimeError(CODE_UNAVAILABLE, f"历史中没有运行时 {version}", "rollback")
+    else:
+        index = len(history) - 1
+    target = dict(history.pop(index))
+    target["schema"] = SCHEMA_CURRENT
+    target["history"] = history
+    target["switched_at"] = util.now_display()
+    target["source"] = target.get("source") or "portable"
+    util.atomic_write_json(_current_path(run_root), target, 0o600)
+    result = {"schema": SCHEMA_CHECK, "ok": True, "code": "OK", "action": "rollback", "current": target}
+    if manifest_source:
+        manifest, base, _ = load_manifest(manifest_source)
+        result.update(_check_runtime(run_root, manifest, base, requirements))
+    return result
+
+
+def check(source: Optional[str] = None, root: Optional[Path] = None, requirements: Optional[str] = None,
+          skip_pip: bool = False) -> dict[str, Any]:
+    manifest, base, _ = load_manifest(source)
+    return _check_runtime(root or runtime_root(), manifest, base, requirements, skip_pip=skip_pip)
+
+
+def require(source: Optional[str] = None, root: Optional[Path] = None, requirements: Optional[str] = None,
+            skip_pip: bool = False) -> dict[str, Any]:
+    result = check(source=source, root=root, requirements=requirements, skip_pip=skip_pip)
+    if not result.get("ok"):
+        blocker = (result.get("blockers") or [{}])[0]
+        raise ArkRuntimeError(str(blocker.get("code") or CODE_UNAVAILABLE), str(blocker.get("detail") or "运行时不可用"), "check")
+    return result
+
+
+def run(args: argparse.Namespace) -> int:
+    try:
+        action = getattr(args, "runtime_command", None) or args.command
+        if action == "check":
+            result = check(getattr(args, "lock", None), None if getattr(args, "runtime_root", None) is None else runtime_root(getattr(args, "runtime_root", None)), getattr(args, "requirements", None), getattr(args, "skip_pip", False))
+        elif action == "bootstrap":
+            result = bootstrap(
+                getattr(args, "lock", None),
+                None if getattr(args, "runtime_root", None) is None else runtime_root(getattr(args, "runtime_root", None)),
+                getattr(args, "requirements", None),
+                bool(getattr(args, "offline", False)),
+                bool(getattr(args, "force", False)),
+                float(getattr(args, "timeout", 120.0)),
+                bool(getattr(args, "skip_install", False)),
+            )
+        elif action == "rollback":
+            result = rollback(
+                None if getattr(args, "runtime_root", None) is None else runtime_root(getattr(args, "runtime_root", None)),
+                getattr(args, "lock", None),
+                getattr(args, "version", None),
+                getattr(args, "requirements", None),
+            )
+        else:
+            util.emit({"ok": False, "code": "RUNTIME_COMMAND_UNKNOWN", "command": action})
+            return util.EXIT_USAGE
+    except ArkRuntimeError as exc:
+        util.emit(exc.as_dict())
+        return util.EXIT_FAIL
+    util.emit(result)
+    return util.EXIT_OK if result.get("ok") else util.EXIT_FAIL
