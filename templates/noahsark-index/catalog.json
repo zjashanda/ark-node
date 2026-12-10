@@ -1235,7 +1235,7 @@
           "kind": "service",
           "title": "Ark Storage Service（8090）",
           "status": "available",
-          "version": "1.4.2",
+          "version": "1.5.0",
           "roles": [
             "coordinator",
             "node-executor",
@@ -1254,7 +1254,7 @@
           "kind": "service",
           "title": "NoahsArk Knowledge Service（8091）",
           "status": "available",
-          "version": "1.6.0",
+          "version": "1.7.0",
           "roles": [
             "external-reader",
             "coordinator",
