@@ -245,6 +245,30 @@ def _parse_upload_output(stdout: str, stderr: str) -> dict[str, Any]:
     raise KnowledgeError("UPLOAD_RECEIPT_INVALID", util.redact(text)[:1000], "upload")
 
 
+def _relative_upload_paths(root: Path, files: list[str]) -> list[str]:
+    """把文件路径统一为相对 root 的 POSIX 路径；拒绝 root 外文件。"""
+    base = root.expanduser().resolve()
+    relative: list[str] = []
+    for item in files:
+        path = Path(item).expanduser()
+        if not path.is_absolute():
+            path = base / path
+        resolved = path.resolve()
+        try:
+            rel = resolved.relative_to(base)
+        except ValueError as exc:
+            raise KnowledgeError(
+                "UPLOAD_FILE_OUTSIDE_ROOT",
+                f"文件不在 --root 内：{item}",
+                "preflight",
+                {"root": str(base), "file": str(resolved)},
+            ) from exc
+        if not rel.parts:
+            raise KnowledgeError("UPLOAD_FILE_INVALID", f"--file 不能指向 --root 本身：{item}", "preflight")
+        relative.append(rel.as_posix())
+    return relative
+
+
 def upload(args: argparse.Namespace) -> dict[str, Any]:
     """执行一次 batch/seal 上传，并回读 job；返回机器可读回执。"""
     uploader = _find_uploader()
@@ -263,6 +287,8 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     capability_receipt = None
     if not dry_run and not getattr(args, "skip_capability_check", False):
         capability_receipt = capability(storage_api, knowledge_api, float(getattr(args, "timeout", 20.0)))
+    root = Path(getattr(args, "root", ".")).expanduser().resolve()
+    files = _relative_upload_paths(root, list(getattr(args, "files", None) or []))
     cmd = [sys.executable, str(uploader)]
     mappings = [
         ("--api", storage_api), ("--node", node), ("--workspace", getattr(args, "workspace", None) or NA_WORKSPACE),
@@ -274,7 +300,7 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         ("--base-commit", getattr(args, "base_commit", "") or ""), ("--base-version", getattr(args, "base_version", "") or ""),
         ("--checks", getattr(args, "checks", "{}") or "{}"), ("--log-sample", getattr(args, "log_sample", "") or ""),
         ("--log-sample-note", getattr(args, "log_sample_note", "") or ""), ("--source-ref", getattr(args, "source_ref", "") or ""),
-        ("--skill-name", getattr(args, "skill_name", "") or ""), ("--root", str(Path(getattr(args, "root", ".")).expanduser().resolve())),
+        ("--skill-name", getattr(args, "skill_name", "") or ""), ("--root", str(root)),
     ]
     token = str(getattr(args, "token", "") or os.environ.get("ARK_STORAGE_TOKEN") or "").strip()
     if token:
@@ -283,13 +309,13 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         if value == "":
             continue
         cmd.extend([flag, str(value)])
-    for item in (getattr(args, "files", None) or []):
-        cmd.extend(["--file", str(Path(item).expanduser())])
+    for item in files:
+        cmd.extend(["--file", item])
     if getattr(args, "dry_run", False):
         cmd.append("--dry-run")
     if getattr(args, "out", None):
         cmd.extend(["--out", str(Path(args.out).expanduser())])
-    rc, stdout, stderr = util.run_cmd(cmd, timeout=float(getattr(args, "timeout", 120.0) * 6), cwd=str(Path(getattr(args, "root", ".")).expanduser().resolve()))
+    rc, stdout, stderr = util.run_cmd(cmd, timeout=float(getattr(args, "timeout", 120.0) * 6), cwd=str(root))
     if rc != 0:
         raise KnowledgeError("UPLOAD_FAILED", util.redact((stderr or stdout).strip())[:1500], "upload")
     receipt = _parse_upload_output(stdout, stderr)

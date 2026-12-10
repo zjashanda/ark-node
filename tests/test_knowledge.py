@@ -199,7 +199,7 @@ class UploadFlowTests(unittest.TestCase):
             sample = Path(tmp) / "sample.md"
             sample.write_text("sample", encoding="utf-8")
             manifest = {"batch_id": "dry", "file_count": 1}
-            args = upload_args("--file", str(sample), "--dry-run")
+            args = upload_args("--root", tmp, "--file", str(sample), "--dry-run")
             with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
                     mock.patch.object(knowledge, "_runtime_receipt", side_effect=AssertionError("runtime called")), \
                     mock.patch.object(knowledge, "capability", side_effect=AssertionError("capability called")), \
@@ -240,6 +240,46 @@ class UploadFlowTests(unittest.TestCase):
         self.assertIn(knowledge.NA_TOPIC, cmd)
         self.assertIn(knowledge.NA_IP, cmd)
         self.assertIn(knowledge.NA_SOURCE_KIND, cmd)
+
+    def test_absolute_file_inside_root_is_rewritten_relative(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sample = root / "assets" / "test-upload" / "01-requirement.md"
+            sample.parent.mkdir(parents=True)
+            sample.write_text("sample", encoding="utf-8")
+            args = upload_args("--root", str(root), "--file", str(sample))
+            receipt = {"ok": True, "batch_id": "b-1"}
+            calls = {}
+
+            def fake_run(cmd, timeout=15.0, cwd=None, env=None):
+                calls["cmd"] = cmd
+                calls["cwd"] = cwd
+                return 0, json.dumps(receipt), ""
+
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                    mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                    mock.patch.object(knowledge.util, "run_cmd", side_effect=fake_run), \
+                    mock.patch.object(knowledge, "_job_lookup", return_value={"ok": True, "status": "EXTRACTION_QUEUED"}):
+                result = knowledge.upload(args)
+
+        self.assertTrue(result["ok"])
+        cmd = calls["cmd"]
+        self.assertEqual(cmd[cmd.index("--file") + 1], "assets/test-upload/01-requirement.md")
+        self.assertEqual(calls["cwd"], str(root.resolve()))
+
+    def test_file_outside_root_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as root_tmp, tempfile.TemporaryDirectory() as outside_tmp:
+            root = Path(root_tmp)
+            outside = Path(outside_tmp) / "secret.md"
+            outside.write_text("outside", encoding="utf-8")
+            args = upload_args("--root", str(root), "--file", str(outside), "--dry-run")
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge.util, "run_cmd", side_effect=AssertionError("uploader called")):
+                with self.assertRaises(knowledge.KnowledgeError) as caught:
+                    knowledge.upload(args)
+        self.assertEqual(caught.exception.code, "UPLOAD_FILE_OUTSIDE_ROOT")
+        self.assertEqual(caught.exception.stage, "preflight")
 
     def test_upload_without_batch_id_fails(self) -> None:
         args = upload_args("--file", "sample.md")
