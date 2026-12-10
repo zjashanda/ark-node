@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.9.5",
+  "version": "2.9.6",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
@@ -1768,13 +1768,13 @@
           "kind": "git",
           "title": "ark-kb · 知识库",
           "status": "available",
-          "version": "main@c6fb3aa4d730",
+          "version": "main@d7391455e8a5",
           "roles": [
             "knowledge-curator"
           ],
           "requires": [],
           "git": "zjashanda/ark-kb",
-          "commit": "c6fb3aa4d7307bf35493ec12d458c19b3822497a",
+          "commit": "d7391455e8a5d0d4771955b59c2d0803c73a5b22",
           "summary": "知识账本与检索；写入前先过时间口径与必填字段校验。"
         },
         {
