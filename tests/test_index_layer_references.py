@@ -348,6 +348,15 @@ class CliIntegrationTest(unittest.TestCase):
         self.assertTrue((source / "l3.md").is_file(), source)
         self.assertIn("agent-sync-bootstrap.py", (source / "l2.md").read_text(encoding="utf-8"))
         self.assertIn("agent-sync-bootstrap.py", (source / "l3.md").read_text(encoding="utf-8"))
+        l2 = (source / "l2.md").read_text(encoding="utf-8")
+        l3 = (source / "l3.md").read_text(encoding="utf-8")
+        self.assertIn("## 输出语言（强制）", l2)
+        self.assertIn("## 输出语言（强制）", l3)
+        self.assertIn("一律使用简体中文", l3)
+        self.assertIn("不得用英文句子或英文段落代替中文结论", l3)
+        self.assertIn("Mika 等旧平台智能体", l2)
+        self.assertIn("ROLLBACK_FAILED", l3)
+        self.assertIn("FAILED", l3)
 
     def test_legacy_index_without_agent_fields_passes(self):
         rewrite_index(

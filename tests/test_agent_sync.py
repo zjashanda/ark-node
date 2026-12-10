@@ -48,6 +48,7 @@ def make_layers(root: Path, version: str = "2.9.1", collide: bool = False) -> Pa
         "schema": "ark.noahsark-index.v2",
         "version": version,
         "git": {"repo": "zjashanda/ark-node", "commit": "deadbeef"},
+        "agent_bootstrap": {"schema": "ark.agent-bootstrap.v1"},
         "agent_instruction_sync": {
             "schema": "ark.agent-instruction-sync.v1",
             "status": "available",
@@ -157,6 +158,49 @@ class ContextTest(unittest.TestCase):
             context_mod.detect(
                 env={"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag", "ARK_SESSION_ID": "s1"}
             )
+        self.assertEqual(caught.exception.code, "BLOCKED_CONTEXT_AMBIGUOUS")
+
+    def test_explicit_platform_with_session_is_ambiguous(self) -> None:
+        with self.assertRaises(context_mod.ContextError) as caught:
+            context_mod.detect(
+                explicit="platform",
+                env={
+                    "ARK_WORKSPACE_ID": "ws",
+                    "ARK_AGENT_ID": "ag",
+                    "ARK_SESSION_ID": "s1",
+                },
+            )
+        self.assertEqual(caught.exception.code, "BLOCKED_CONTEXT_AMBIGUOUS")
+
+    def test_platform_session_conflict_precedes_missing_ids(self) -> None:
+        with self.assertRaises(context_mod.ContextError) as caught:
+            context_mod.detect(
+                explicit="platform",
+                env={"ARK_SESSION_ID": "s1"},
+            )
+        self.assertEqual(caught.exception.code, "BLOCKED_CONTEXT_AMBIGUOUS")
+
+    def test_explicit_and_env_context_kind_must_match(self) -> None:
+        with self.assertRaises(context_mod.ContextError) as caught:
+            context_mod.detect(
+                explicit="platform",
+                env={
+                    "ARK_CONTEXT_KIND": "local",
+                    "ARK_WORKSPACE_ID": "ws",
+                    "ARK_AGENT_ID": "ag",
+                },
+            )
+        self.assertEqual(caught.exception.code, "BLOCKED_CONTEXT_AMBIGUOUS")
+
+    def test_require_local_rejects_platform_signals(self) -> None:
+        self.assertEqual(
+            context_mod.require_local(env={"ARK_SESSION_ID": "s1"}), "s1"
+        )
+        with self.assertRaises(context_mod.ContextError) as caught:
+            context_mod.require_local(env={"ARK_WORKSPACE_ID": "ws"})
+        self.assertEqual(caught.exception.code, "BLOCKED_CONTEXT_AMBIGUOUS")
+        with self.assertRaises(context_mod.ContextError) as caught:
+            context_mod.require_local(env={"ARK_CONTEXT_KIND": "platform"})
         self.assertEqual(caught.exception.code, "BLOCKED_CONTEXT_AMBIGUOUS")
 
     def test_local_with_workspace_ambiguous(self) -> None:
@@ -550,6 +594,79 @@ class PlatformSyncTest(unittest.TestCase):
         self.assertTrue(receipt["adopted_existing"])
         self.assertTrue(receipt["legacy_self_sync_removed"])
 
+    def test_readback_mismatch_rolls_back_and_writes_failed_receipt(self) -> None:
+        original_description = self.state["description"]
+
+        def update_with_drift(_bin, _ws, _agent, text, _timeout=None, _retries=None,
+                              description=None, **_kwargs) -> None:
+            self.state["instructions"] = text
+            if description is not None:
+                self.state["description"] = (
+                    description if text == CURRENT else description + " drift"
+                )
+
+        args = self.args(apply=True)
+        args.retries = 1
+        output = io.StringIO()
+        with mock.patch.dict(
+            os.environ,
+            {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"},
+            clear=False,
+        ):
+            with mock.patch.object(agent_sync, "multica_get", self.fake_get):
+                with mock.patch.object(
+                    agent_sync, "multica_update", update_with_drift
+                ):
+                    with contextlib.redirect_stdout(output):
+                        code = agent_sync.run(args)
+        payload = json.loads(output.getvalue())
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["code"], "READBACK_MISMATCH")
+        self.assertEqual(self.state["instructions"], CURRENT)
+        self.assertEqual(self.state["description"], original_description)
+        self.assertEqual(payload["rollback"]["status"], "RESTORED")
+        receipt = json.loads(
+            (self.receipts / "ws" / "ag" / "latest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(receipt["status"], "FAILED")
+        self.assertEqual(receipt["error"]["code"], "READBACK_MISMATCH")
+        self.assertEqual(receipt["blockers"][0]["stage"], "readback")
+        self.assertEqual(receipt["rollback"]["status"], "RESTORED")
+        self.assertFalse(receipt["instructions_updated"])
+        self.assertFalse(receipt["description_updated"])
+
+    def test_rollback_failure_is_not_reported_as_success(self) -> None:
+        def update_always_drifts(_bin, _ws, _agent, text, _timeout=None,
+                                 _retries=None, description=None, **_kwargs) -> None:
+            self.state["instructions"] = text
+            if description is not None:
+                self.state["description"] = description + " drift"
+
+        args = self.args(apply=True)
+        args.retries = 1
+        output = io.StringIO()
+        with mock.patch.dict(
+            os.environ,
+            {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"},
+            clear=False,
+        ):
+            with mock.patch.object(agent_sync, "multica_get", self.fake_get):
+                with mock.patch.object(
+                    agent_sync, "multica_update", update_always_drifts
+                ):
+                    with contextlib.redirect_stdout(output):
+                        code = agent_sync.run(args)
+        payload = json.loads(output.getvalue())
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["code"], "ROLLBACK_FAILED")
+        receipt = json.loads(
+            (self.receipts / "ws" / "ag" / "latest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(receipt["status"], "FAILED")
+        self.assertEqual(receipt["error"]["code"], "ROLLBACK_FAILED")
+        self.assertEqual(receipt["rollback"]["status"], "FAILED")
+        self.assertIn("message_zh", receipt["error"])
+
 
 class LegacyCompatibilityRenderTest(unittest.TestCase):
     def render(self, text: str, **kwargs):
@@ -577,6 +694,33 @@ class LegacyCompatibilityRenderTest(unittest.TestCase):
         self.assertIn(role.strip(), rendered)
         self.assertNotIn("当前唯一有效体系", rendered)
         self.assertTrue(meta["legacy_authority_removed"])
+
+    def test_old_mika_keeps_short_role_and_removes_legacy_sections(self) -> None:
+        source = (
+            "# Mika\n\n"
+            "负责工作区协调。\n\n"
+            "## 自更新\n"
+            "GET noahsark/agent-rules.json every run.\n\n"
+            "## NoahsArk 体系最新契约（2026-11-20 · index 2.5.7）\n"
+            "stale contract\n\n"
+            "## 角色与边界\n"
+            "- 不跨工作区执行。\n"
+        )
+        rendered, meta = self.render(
+            source,
+            allow_adopt=True,
+            legacy_compatible=True,
+            agent_name="Mika",
+            agent_description="工作区 Chief of Staff",
+        )
+        self.assertIn("负责工作区协调。", rendered)
+        self.assertIn("## 角色与边界", rendered)
+        self.assertIn("不跨工作区执行。", rendered)
+        self.assertNotIn("agent-rules.json", rendered)
+        self.assertNotIn("NoahsArk 体系最新契约", rendered)
+        self.assertTrue(meta["legacy_self_sync_removed"])
+        self.assertTrue(meta["legacy_authority_removed"])
+        self.assertFalse(meta["legacy_authority_role_stub_inserted"])
 
     def test_legacy_authority_kept_when_it_is_the_only_role(self) -> None:
         source = "## NoahsArk 体系最新契约（2026-11-20 · index 2.5.7）\nold contract\n"
@@ -714,6 +858,131 @@ class TemplatePolicyTest(unittest.TestCase):
             migrate_legacy_self_sync=False,
         )
         self.assertEqual(agent_sync.template_policy(args), (False, False, False))
+
+
+class LocalFailureReceiptTest(unittest.TestCase):
+    def test_repo_gate_failure_writes_failed_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            index = make_layers(root)
+            agent_dir = root / "agent"
+            args = mock.Mock(
+                mode="local",
+                apply=True,
+                agent_dir=str(agent_dir),
+                index_uri=str(index),
+                repos_root=str(root / "missing-repos"),
+                skip_repos=False,
+                required_repos="ark-kb",
+                receipt_dir=str(root / "receipts"),
+                backup_dir=str(root / "backups"),
+                session_id="s1",
+                skip_receipt=False,
+                timeout=5.0,
+                retries=1,
+            )
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = agent_sync.run(args)
+            payload = json.loads(output.getvalue())
+            self.assertEqual(code, 1)
+            self.assertEqual(payload["status"], "FAILED")
+            receipt = json.loads(
+                (agent_dir / "sync-receipt.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(receipt["status"], "FAILED")
+            self.assertEqual(receipt["execution_context"], "local_session")
+            self.assertEqual(receipt["error"]["code"], "BLOCKED_REPO_UNPINNED")
+            self.assertTrue(receipt["blockers"])
+            self.assertEqual(receipt["blockers"][0]["stage"], "repo_gate")
+
+    def test_local_write_failure_rolls_back_and_reports_it(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            index = make_layers(root)
+            agent_dir = root / "agent"
+            agent_dir.mkdir()
+            agent_path = agent_dir / "agent.md"
+            agent_path.write_text("ORIGINAL LOCAL ROLE\n", encoding="utf-8")
+            args = mock.Mock(
+                mode="local",
+                apply=True,
+                agent_dir=str(agent_dir),
+                index_uri=str(index),
+                skip_repos=True,
+                receipt_dir=str(root / "receipts"),
+                backup_dir=str(root / "backups"),
+                session_id="session-test",
+                skip_receipt=False,
+                timeout=5.0,
+                retries=1,
+                node="test-node",
+                runtime="test-runtime",
+                local_platform="codex",
+            )
+            real_write_json = agent_sync.bootstrap.util.atomic_write_json
+            failed_once = {"value": False}
+
+            def fail_first_receipt_write(path, payload, mode=0o600):
+                if Path(path).name == "sync-receipt.json" and not failed_once["value"]:
+                    failed_once["value"] = True
+                    raise OSError("simulated receipt write failure")
+                return real_write_json(path, payload, mode)
+
+            output = io.StringIO()
+            with mock.patch.object(
+                agent_sync.bootstrap.util,
+                "atomic_write_json",
+                side_effect=fail_first_receipt_write,
+            ):
+                with contextlib.redirect_stdout(output):
+                    code = agent_sync.run(args)
+            payload = json.loads(output.getvalue())
+            self.assertEqual(code, 1)
+            self.assertEqual(payload["code"], "FAILED_LOCAL_BOOTSTRAP")
+            self.assertEqual(
+                agent_path.read_text(encoding="utf-8"), "ORIGINAL LOCAL ROLE\n"
+            )
+            self.assertFalse((agent_dir / "session.json").exists())
+            receipt = json.loads(
+                (agent_dir / "sync-receipt.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(receipt["status"], "FAILED")
+            self.assertEqual(receipt["error"]["code"], "FAILED_LOCAL_BOOTSTRAP")
+            self.assertEqual(receipt["rollback"]["status"], "RESTORED")
+
+    def test_local_mode_rejects_platform_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            agent_dir = root / "agent"
+            args = mock.Mock(
+                mode="local",
+                apply=True,
+                agent_dir=str(agent_dir),
+                index_uri=str(root / "index.json"),
+                skip_repos=True,
+                receipt_dir=str(root / "receipts"),
+                backup_dir=str(root / "backups"),
+                session_id="session-test",
+                skip_receipt=False,
+                timeout=5.0,
+                retries=1,
+            )
+            output = io.StringIO()
+            with mock.patch.dict(
+                os.environ, {"ARK_WORKSPACE_ID": "ws"}, clear=False
+            ):
+                with contextlib.redirect_stdout(output):
+                    code = agent_sync.run(args)
+            payload = json.loads(output.getvalue())
+            self.assertEqual(code, 1)
+            self.assertEqual(payload["code"], "BLOCKED_CONTEXT_AMBIGUOUS")
+            receipt = json.loads(
+                (agent_dir / "sync-receipt.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(receipt["status"], "FAILED")
+            self.assertEqual(receipt["execution_context"], "local_session")
+            self.assertEqual(receipt["error"]["code"], "BLOCKED_CONTEXT_AMBIGUOUS")
 
 
 class CliCheckAliasTest(unittest.TestCase):

@@ -63,11 +63,18 @@ def detect(
     session_id = _env(env, "ARK_SESSION_ID")
 
     detected_by: list[str] = []
-    if explicit:
-        kind = _normalize(explicit)
+    explicit_kind = _normalize(explicit) if explicit else None
+    env_kind = _normalize(kind_env) if kind_env else None
+    if explicit_kind and env_kind and explicit_kind != env_kind:
+        raise ContextError(
+            "BLOCKED_CONTEXT_AMBIGUOUS",
+            "explicit context kind conflicts with ARK_CONTEXT_KIND",
+        )
+    if explicit_kind:
+        kind = explicit_kind
         detected_by.append("EXPLICIT")
-    elif kind_env:
-        kind = _normalize(kind_env)
+    elif env_kind:
+        kind = env_kind
         detected_by.append("ARK_CONTEXT_KIND")
     elif workspace_id or agent_id:
         if session_id:
@@ -87,13 +94,17 @@ def detect(
         )
 
     if kind == "platform_agent":
+        if session_id:
+            raise ContextError(
+                "BLOCKED_CONTEXT_AMBIGUOUS",
+                "platform context cannot include ARK_SESSION_ID; "
+                "platform_agent and local_session are mutually exclusive",
+            )
         if not workspace_id or not agent_id:
             raise ContextError(
                 "BLOCKED_CONTEXT_MISSING",
                 "platform context requires ARK_WORKSPACE_ID and ARK_AGENT_ID",
             )
-        if explicit and session_id and not (workspace_id and agent_id):
-            raise ContextError("BLOCKED_CONTEXT_AMBIGUOUS", "platform and local signals conflict")
         if validate_platform:
             _validate_agent(multica_bin or _env(env, "ARK_MULTICA_BIN") or "multica",
                             workspace_id, agent_id, timeout)
@@ -134,6 +145,34 @@ def detect(
         "detected_by": detected_by,
         "detected_at": util.now_display(),
     }
+
+
+def require_local(
+    env: dict[str, str] | None = None,
+    session_id: str | None = None,
+) -> str:
+    """Fail closed when a local sync still carries platform identifiers.
+
+    Local sync may legitimately run before a session id exists; bootstrap then
+    generates one. The important invariant is that platform identifiers never
+    enter local mode, and an explicit platform context kind cannot be silently
+    downgraded to local.
+    """
+    env = dict(env if env is not None else os.environ)
+    workspace_id = _env(env, "ARK_WORKSPACE_ID")
+    agent_id = _env(env, "ARK_AGENT_ID")
+    kind_env = _env(env, "ARK_CONTEXT_KIND")
+    if workspace_id or agent_id:
+        raise ContextError(
+            "BLOCKED_CONTEXT_AMBIGUOUS",
+            "local context but workspace/agent id present",
+        )
+    if kind_env and _normalize(kind_env) != "local_session":
+        raise ContextError(
+            "BLOCKED_CONTEXT_AMBIGUOUS",
+            "local mode conflicts with ARK_CONTEXT_KIND",
+        )
+    return str(session_id or _env(env, "ARK_SESSION_ID") or "").strip()
 
 
 def _validate_agent(multica_bin: str, workspace_id: str, agent_id: str, timeout: float) -> None:

@@ -47,7 +47,34 @@ DESCRIPTION_RULESET_RE = re.compile(r"\u4f53\u7cfb\u89c4\u5219\u96c6\s+([^\s\uff
 DESCRIPTION_INDEX_RE = re.compile(r"\bindex\s+([0-9]+(?:\.[0-9]+)*)", re.IGNORECASE)
 DESCRIPTION_RULESET_TOKEN = "\u4f53\u7cfb\u89c4\u5219\u96c6"
 LEGACY_SELF_SYNC_END = "<!-- TIER1:END -->"
-LEGACY_AUTHORITY_EMPTY_VISIBLE = 20
+ERROR_MESSAGES_ZH = {
+    "BLOCKED_CONTEXT_AMBIGUOUS": "执行上下文冲突：平台智能体与本地会话信号不能同时存在。",
+    "BLOCKED_CONTEXT_MISSING": "执行上下文缺少必要标识，同步已停止。",
+    "BLOCKED_CONTEXT_MISMATCH": "目标智能体或工作区与当前上下文不一致，同步已停止。",
+    "BLOCKED_SYNC_PROTOCOL": "索引缺少合法的同步协议，未执行任何写入。",
+    "BLOCKED_SYNC_PLANNED": "同步协议尚未进入 available 状态，禁止 apply。",
+    "BLOCKED_SYNC_NOT_ENFORCED": "同步协议未开启强制校验，禁止 apply。",
+    "BLOCKED_STALE_AGENT_LAYERS": "L2/L3 层缺失、下载失败或 SHA/字节数不一致，保留原说明。",
+    "BLOCKED_LEGACY_SELF_SYNC": "旧说明仍引用废弃的 agent-rules.json，需先完成迁移。",
+    "BLOCKED_STALE_REPO": "本地仓库 HEAD 与索引 pin 不一致，已停止。",
+    "BLOCKED_REPO_UNPINNED": "索引没有该仓库的 pin，无法验证同步结果。",
+    "FAILED_RETRY_EXHAUSTED": "网络或远端读取重试耗尽，同步失败。",
+    "FAILED_PLATFORM_GET": "读取平台智能体失败，未继续写入。",
+    "FAILED_PLATFORM_UPDATE": "写入平台智能体失败，已尝试恢复原内容。",
+    "FAILED_LOCAL_BOOTSTRAP": "本地 agent.md 同步失败。",
+    "READBACK_MISMATCH": "写入后回读与目标不一致，已恢复原内容并二次回读确认。",
+    "ROLLBACK_FAILED": "回读不一致且恢复原内容失败，无法确认平台已回到同步前状态。",
+    "LOCAL_READBACK_MISMATCH": "本地 agent.md 写入后回读不一致，已回滚。",
+    "UNSUPPORTED_AGENT_TEMPLATE": "旧说明格式不受支持，未执行迁移。",
+    "EMPTY_AGENT_TEMPLATE": "说明为空或迁移后没有角色正文，拒绝静默创建。",
+}
+
+
+def error_message_zh(code: str) -> str:
+    return ERROR_MESSAGES_ZH.get(
+        str(code),
+        "同步失败，请依据错误码、阶段和详情排查；未确认成功前不得继续主任务。",
+    )
 
 
 class SyncError(RuntimeError):
@@ -61,6 +88,8 @@ class SyncError(RuntimeError):
         expected: Any = None,
         actual: Any = None,
         retryable: bool = False,
+        attempts: int = 1,
+        rollback: Any = None,
     ) -> None:
         super().__init__(f"{code}: {detail}")
         self.code = code
@@ -70,16 +99,20 @@ class SyncError(RuntimeError):
         self.expected = expected
         self.actual = actual
         self.retryable = retryable
+        self.attempts = max(1, int(attempts))
+        self.rollback = rollback
 
-    def as_dict(self, attempts: int = 1) -> dict[str, Any]:
+    def as_dict(self, attempts: int | None = None) -> dict[str, Any]:
         return {
             "code": self.code,
+            "message_zh": error_message_zh(self.code),
             "stage": self.stage,
             "target": self.target,
             "expected": self.expected,
             "actual": self.actual,
             "retryable": self.retryable,
-            "attempts": attempts,
+            "attempts": self.attempts if attempts is None else max(1, int(attempts)),
+            "rollback": self.rollback,
             "detail": self.detail,
         }
 
@@ -352,6 +385,9 @@ def _visible_role_text(text: str) -> str:
     """Return non-whitespace role text outside generated ARK/TIER1 framing."""
     outside = ARK_RE.sub("", text)
     outside = re.sub(r"<!--\s*TIER1:(?:BEGIN|END)\s*-->", "", outside)
+    outside = re.sub(r"<!--.*?-->", "", outside, flags=re.DOTALL)
+    outside = re.sub(r"(?m)^\s{0,3}#{1,6}[ \t]+.*$", "", outside)
+    outside = re.sub(r"(?m)^[ \t]*[-*_]{3,}[ \t]*$", "", outside)
     return re.sub(r"\s+", "", outside)
 
 
@@ -375,7 +411,7 @@ def apply_legacy_authority_migration(
         removable = [item for item in sections if item["has_version_marker"]]
         for start, end in sorted(_merged_ranges(removable), reverse=True):
             candidate = candidate[:start] + candidate[end:]
-        if len(_visible_role_text(candidate)) < LEGACY_AUTHORITY_EMPTY_VISIBLE:
+        if not _visible_role_text(candidate):
             if role_stub.strip():
                 if extract_block(candidate, "TIER1"):
                     candidate = replace_block(
@@ -844,6 +880,139 @@ def write_receipt(args: argparse.Namespace, context: dict[str, Any], receipt: di
     return path
 
 
+def _arg_or_env(args: argparse.Namespace, name: str, env_key: str) -> str:
+    value = getattr(args, name, None)
+    if value is not None and str(value).strip():
+        return str(value).strip()
+    return str(os.environ.get(env_key) or "").strip()
+
+
+def _failure_context(args: argparse.Namespace) -> dict[str, Any]:
+    mode = str(getattr(args, "mode", "platform") or "platform")
+    if mode == "platform":
+        workspace_id = _arg_or_env(args, "workspace_id", "ARK_WORKSPACE_ID") or (
+            "NA-WORKSPACE-NOT-PROVIDED"
+        )
+        agent_id = _arg_or_env(args, "agent_id", "ARK_AGENT_ID") or (
+            "NA-EXT-AGENT-ID-NOT-PROVIDED"
+        )
+        run_id = _arg_or_env(args, "run_id", "ARK_RUN_ID") or None
+        return {
+            "context_kind": "platform_agent",
+            "workspace_id": workspace_id,
+            "agent_id": agent_id,
+            "run_id": run_id,
+            "session_id": run_id or f"{workspace_id}/{agent_id}",
+            "local_workspace": None,
+        }
+    agent_dir = getattr(args, "agent_dir", None)
+    local_workspace = str(Path(str(agent_dir)).expanduser().resolve()) if agent_dir else None
+    session_id = _arg_or_env(args, "session_id", "ARK_SESSION_ID") or (
+        "NA-EXT-SESSION-ID-NOT-PROVIDED"
+    )
+    return {
+        "context_kind": "local_session",
+        "workspace_id": "NA-EXT-WORKSPACE-NOT-APPLICABLE",
+        "agent_id": "NA-ACTOR-AGENT-NOT-APPLICABLE",
+        "run_id": None,
+        "session_id": session_id,
+        "local_workspace": local_workspace,
+    }
+
+
+def _error_block(exc: BaseException) -> dict[str, Any]:
+    if isinstance(exc, SyncError):
+        return exc.as_dict()
+    code = str(getattr(exc, "code", "") or "")
+    if not code:
+        code = "FAILED_LOCAL_BOOTSTRAP" if isinstance(exc, bootstrap.BootstrapError) else "FAILED"
+    stage = str(getattr(exc, "stage", "") or "")
+    if not stage:
+        stage = "bootstrap" if isinstance(exc, bootstrap.BootstrapError) else "runtime"
+    return {
+        "code": code,
+        "message_zh": error_message_zh(code),
+        "stage": stage,
+        "target": getattr(exc, "target", None),
+        "expected": getattr(exc, "expected", None),
+        "actual": getattr(exc, "actual", None),
+        "retryable": bool(getattr(exc, "retryable", False)),
+        "attempts": max(1, int(getattr(exc, "attempts", 1) or 1)),
+        "rollback": getattr(exc, "rollback", None),
+        "detail": util.redact(str(getattr(exc, "detail", "") or exc)),
+    }
+
+
+def _failure_receipt_payload(
+    args: argparse.Namespace,
+    exc: BaseException,
+    started_at: str,
+    blockers: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    context = _failure_context(args)
+    error = _error_block(exc)
+    finished_at = util.now_display()
+    actor_id = (
+        context["agent_id"]
+        if context["context_kind"] == "platform_agent"
+        else context["session_id"]
+    )
+    receipt = {
+        "schema": SCHEMA_RECEIPT,
+        "status": "FAILED",
+        "execution_context": context["context_kind"],
+        "context_kind": context["context_kind"],
+        "actor": {"type": "self", "id": actor_id},
+        "session_id": context["session_id"],
+        "local_workspace": context["local_workspace"],
+        "workspace_id": context["workspace_id"],
+        "agent_id": context["agent_id"],
+        "run_id": context["run_id"],
+        "index_version": None,
+        "ruleset": None,
+        "index_git_commit": None,
+        "root_commit": None,
+        "layer_version": None,
+        "layers": {"l1_preserved": False, "l2_sha_match": False, "l3_sha_match": False},
+        "instructions_updated": False,
+        "description_updated": False,
+        "repos": {},
+        "repo_gate": "NA-REPO-NOT-APPLICABLE" if context["context_kind"] == "platform_agent" else "LOCAL",
+        "services": {},
+        "attempts": error["attempts"],
+        "blockers": list(blockers) if blockers is not None else [error],
+        "error": error,
+        "errors": [error["code"]],
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "updated_at": finished_at,
+    }
+    if error.get("rollback") is not None:
+        receipt["rollback"] = error["rollback"]
+    return util.redact_obj(receipt), context
+
+
+def _write_failure_receipt(
+    args: argparse.Namespace,
+    exc: BaseException,
+    started_at: str,
+    blockers: list[dict[str, Any]] | None = None,
+) -> Path | None:
+    if getattr(args, "apply", False) is not True:
+        return None
+    if getattr(args, "skip_receipt", False) is True:
+        return None
+    receipt, context = _failure_receipt_payload(args, exc, started_at, blockers)
+    if str(getattr(args, "mode", "")) == "platform":
+        return write_receipt(args, context, receipt)
+    agent_dir = getattr(args, "agent_dir", None)
+    if not agent_dir:
+        return None
+    path = Path(str(agent_dir)).expanduser().resolve() / "sync-receipt.json"
+    util.atomic_write_json(path, receipt, 0o600)
+    return path
+
+
 def _service_status(index: dict[str, Any]) -> dict[str, Any]:
     services = index.get("services")
     if isinstance(services, dict):
@@ -895,6 +1064,47 @@ def platform_repo_gate(args: argparse.Namespace, index: dict[str, Any]) -> dict[
     gate = repo_gate(index, Path(str(raw_root)).expanduser().resolve(), required)
     gate["scope"] = "EXPLICIT"
     return gate
+
+
+def _restore_platform_snapshot(
+    args: argparse.Namespace,
+    workspace_id: str,
+    agent_id: str,
+    instructions: str,
+    description: str,
+) -> dict[str, Any]:
+    expected = {
+        "instructions_sha256": sha256_text(instructions),
+        "description_sha256": sha256_text(description),
+    }
+    result: dict[str, Any] = {
+        "attempted": True,
+        "status": "FAILED",
+        "expected": expected,
+        "actual": None,
+    }
+    try:
+        multica_update(
+            args.multica_bin,
+            workspace_id,
+            agent_id,
+            instructions,
+            args.timeout,
+            1,
+            description=description,
+        )
+        live = multica_get(args.multica_bin, workspace_id, agent_id, args.timeout, 1)
+        live_instructions = agent_instructions(live)
+        live_description = str(live.get("description") or "")
+        result["actual"] = {
+            "instructions_sha256": sha256_text(live_instructions),
+            "description_sha256": sha256_text(live_description),
+        }
+        if live_instructions == instructions and live_description == description:
+            result["status"] = "RESTORED"
+    except Exception as exc:  # noqa: BLE001 - rollback must report any failure
+        result["error"] = util.redact(str(getattr(exc, "detail", "") or exc))
+    return result
 
 
 def sync_platform(args: argparse.Namespace) -> int:
@@ -1034,6 +1244,10 @@ def sync_platform(args: argparse.Namespace) -> int:
 
     if blockers:
         receipt["status"] = "FAILED"
+        receipt["error"] = blockers[0]
+        receipt["errors"] = [
+            str(item.get("code") or "FAILED") for item in blockers
+        ]
         receipt["finished_at"] = util.now_display()
         receipt["updated_at"] = receipt["finished_at"]
         if args.apply:
@@ -1089,11 +1303,14 @@ def sync_platform(args: argparse.Namespace) -> int:
     util.atomic_write(backup_path, current, 0o600)
 
     attempts = 0
+    retry_count = max(1, int(args.retries))
     baseline = current
     baseline_description = current_description
     target = rendered
     target_description = expected_description
-    for attempts in range(1, args.retries + 1):
+    readback = current
+    readback_description = current_description
+    for attempts in range(1, retry_count + 1):
         live_agent = multica_get(args.multica_bin, workspace_id, agent_id, args.timeout, 1)
         live = agent_instructions(live_agent)
         live_description = str(live_agent.get("description") or "")
@@ -1120,46 +1337,76 @@ def sync_platform(args: argparse.Namespace) -> int:
                 str(index.get("version") or ""),
                 str(agent.get("name") or ""),
             )
-        multica_update(
-            args.multica_bin,
-            workspace_id,
-            agent_id,
-            target,
-            args.timeout,
-            1,
-            description=target_description,
-        )
+        try:
+            multica_update(
+                args.multica_bin,
+                workspace_id,
+                agent_id,
+                target,
+                args.timeout,
+                1,
+                description=target_description,
+            )
+        except SyncError as exc:
+            rollback = _restore_platform_snapshot(
+                args, workspace_id, agent_id, current, current_description
+            )
+            if rollback["status"] != "RESTORED":
+                raise SyncError(
+                    "ROLLBACK_FAILED",
+                    "platform update failed and the original instructions/description "
+                    "could not be verified after rollback",
+                    stage="rollback",
+                    target=agent_id,
+                    expected=rollback["expected"],
+                    actual=rollback.get("actual"),
+                    retryable=exc.retryable,
+                    attempts=attempts,
+                    rollback=rollback,
+                ) from exc
+            exc.rollback = rollback
+            raise
         readback_agent = multica_get(args.multica_bin, workspace_id, agent_id, args.timeout, 1)
         readback = agent_instructions(readback_agent)
         readback_description = str(readback_agent.get("description") or "")
         if readback == target and readback_description == target_description:
             break
-        if attempts < args.retries:
+        if attempts < retry_count:
             time.sleep(min(5.0, 1.0 * attempts))
     else:
-        multica_update(
-            args.multica_bin,
-            workspace_id,
-            agent_id,
-            current,
-            args.timeout,
-            1,
-            description=current_description,
+        rollback = _restore_platform_snapshot(
+            args, workspace_id, agent_id, current, current_description
         )
+        if rollback["status"] != "RESTORED":
+            raise SyncError(
+                "ROLLBACK_FAILED",
+                "readback mismatch and the original instructions/description "
+                "could not be verified after rollback",
+                stage="rollback",
+                target=agent_id,
+                expected=rollback["expected"],
+                actual=rollback.get("actual"),
+                retryable=True,
+                attempts=attempts,
+                rollback=rollback,
+            )
         raise SyncError(
             "READBACK_MISMATCH",
-            "instructions or description readback differs after update; rolled back",
+            "instructions or description readback differs after update; "
+            "original content was restored and verified",
             stage="readback",
+            target=agent_id,
             expected={
                 "instructions_sha256": sha256_text(target),
                 "description_sha256": sha256_text(target_description),
             },
             actual={
-                "instructions_sha256": sha256_text(readback if 'readback' in locals() else ""),
-                "description_sha256": sha256_text(
-                    readback_description if 'readback_description' in locals() else ""
-                ),
+                "instructions_sha256": sha256_text(readback),
+                "description_sha256": sha256_text(readback_description),
             },
+            retryable=True,
+            attempts=attempts,
+            rollback=rollback,
         )
 
     receipt.update(
@@ -1184,8 +1431,10 @@ def sync_platform(args: argparse.Namespace) -> int:
 
 
 def sync_local(args: argparse.Namespace) -> int:
+    started_at = util.now_display()
     if not args.agent_dir:
         raise SyncError("BLOCKED_CONTEXT_MISSING", "--agent-dir required for local mode", stage="preflight")
+    local_session_id = context_mod.require_local(session_id=args.session_id)
     index_uri = str(args.index_uri or os.environ.get("ARK_INDEX_URI") or DEFAULT_INDEX)
     index = load_index(index_uri, args.timeout)
     sync = index.get("agent_instruction_sync") or {}
@@ -1212,7 +1461,30 @@ def sync_local(args: argparse.Namespace) -> int:
         gate = repo_gate(index, Path(str(raw_root)).expanduser().resolve(), required)
         gate["scope"] = "LOCAL"
     if gate["blockers"] and args.apply:
-        util.emit({"ok": False, "mode": "local", "status": "BLOCKED", "repos": gate["repos"], "blockers": gate["blockers"]})
+        first = dict(gate["blockers"][0])
+        error = SyncError(
+            str(first.get("code") or "BLOCKED_STALE_REPO"),
+            str(first.get("detail") or "local repository gate blocked"),
+            stage=str(first.get("stage") or "repo_gate"),
+            target=first.get("target"),
+            expected=first.get("expected"),
+            actual=first.get("actual"),
+            retryable=bool(first.get("retryable", False)),
+        )
+        path = _write_failure_receipt(args, error, started_at, gate["blockers"])
+        util.emit(
+            {
+                "ok": False,
+                "mode": "local",
+                "status": "FAILED",
+                "code": error.code,
+                "message_zh": error_message_zh(error.code),
+                "receipt_path": str(path) if path else None,
+                "repos": gate["repos"],
+                "blockers": gate["blockers"],
+                "error": error.as_dict(),
+            }
+        )
         return util.EXIT_FAIL
 
     ns = argparse.Namespace(
@@ -1221,7 +1493,7 @@ def sync_local(args: argparse.Namespace) -> int:
         node=args.node,
         platform=args.local_platform or identity.detect_platform(),
         session_name=None,
-        session_id=args.session_id,
+        session_id=local_session_id or args.session_id,
         session_created_at=None,
         runtime=args.runtime,
         timeout=args.timeout,
@@ -1243,6 +1515,7 @@ def sync_local(args: argparse.Namespace) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
+    started_at = util.now_display()
     try:
         if args.mode == "platform":
             return sync_platform(args)
@@ -1252,5 +1525,13 @@ def run(args: argparse.Namespace) -> int:
             payload = {"ok": False, **exc.as_dict()}
         else:
             payload = {"ok": False, "code": getattr(exc, "code", "FAILED"), "detail": str(exc)}
+            payload["message_zh"] = error_message_zh(str(payload["code"]))
+        try:
+            receipt_path = _write_failure_receipt(args, exc, started_at)
+        except Exception as receipt_exc:  # noqa: BLE001 - preserve the original failure
+            payload["receipt_error"] = util.redact(str(receipt_exc))
+        else:
+            if receipt_path is not None:
+                payload["receipt_path"] = str(receipt_path)
         util.emit(payload)
         return util.EXIT_FAIL

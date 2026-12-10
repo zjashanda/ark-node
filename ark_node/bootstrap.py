@@ -25,7 +25,18 @@ LAYER_MARKERS = {
 
 
 class BootstrapError(RuntimeError):
-    pass
+    def __init__(
+        self,
+        detail: str,
+        *,
+        code: str = "FAILED_LOCAL_BOOTSTRAP",
+        stage: str = "bootstrap",
+    ) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.stage = stage
+        self.detail = detail
+        self.rollback = None
 
 
 def _read_uri(uri: str, timeout: float = 20.0) -> bytes:
@@ -314,8 +325,84 @@ def run(args: argparse.Namespace) -> int:
         return util.EXIT_OK
 
     agent_dir.mkdir(parents=True, exist_ok=True)
-    util.atomic_write(agent_path, document, 0o600)
-    util.atomic_write_json(session_path, session, 0o600)
-    util.atomic_write_json(receipt_path, receipt, 0o600)
+    targets = (agent_path, session_path, receipt_path)
+    before = {
+        path: path.read_text(encoding="utf-8") if path.is_file() else None
+        for path in targets
+    }
+    try:
+        util.atomic_write(agent_path, document, 0o600)
+        util.atomic_write_json(session_path, session, 0o600)
+        util.atomic_write_json(receipt_path, receipt, 0o600)
+        if agent_path.read_text(encoding="utf-8") != document:
+            raise BootstrapError(
+                "local agent.md readback differs after write",
+                code="LOCAL_READBACK_MISMATCH",
+                stage="local_readback",
+            )
+        if util.read_json(session_path) != session:
+            raise BootstrapError(
+                "local session.json readback differs after write",
+                code="LOCAL_READBACK_MISMATCH",
+                stage="local_readback",
+            )
+        if util.read_json(receipt_path) != receipt:
+            raise BootstrapError(
+                "local sync-receipt.json readback differs after write",
+                code="LOCAL_READBACK_MISMATCH",
+                stage="local_readback",
+            )
+    except Exception as exc:
+        rollback_targets = [str(path) for path in targets]
+        try:
+            for path, original in before.items():
+                if original is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    util.atomic_write(path, original, 0o600)
+            restored = all(
+                (not path.exists() if original is None else path.is_file() and path.read_text(encoding="utf-8") == original)
+                for path, original in before.items()
+            )
+        except Exception as rollback_exc:
+            failure = BootstrapError(
+                "local sync failed and rollback could not be completed",
+                code="ROLLBACK_FAILED",
+                stage="rollback",
+            )
+            failure.rollback = {
+                "attempted": True,
+                "status": "FAILED",
+                "targets": rollback_targets,
+                "error": str(rollback_exc),
+            }
+            raise failure from rollback_exc
+        if not restored:
+            failure = BootstrapError(
+                "local sync failed and rollback verification failed",
+                code="ROLLBACK_FAILED",
+                stage="rollback",
+            )
+            failure.rollback = {
+                "attempted": True,
+                "status": "FAILED",
+                "targets": rollback_targets,
+                "error": "restored bytes do not match the pre-write snapshot",
+            }
+            raise failure from exc
+        rollback = {
+            "attempted": True,
+            "status": "RESTORED",
+            "targets": rollback_targets,
+        }
+        if isinstance(exc, BootstrapError):
+            exc.rollback = rollback
+            raise
+        failure = BootstrapError(
+            f"local sync failed: {type(exc).__name__}: {exc}",
+            stage="bootstrap",
+        )
+        failure.rollback = rollback
+        raise failure from exc
     util.emit({"ok": True, "dry_run": False, "agent": str(agent_path), "session": str(session_path), "receipt": receipt})
     return util.EXIT_OK
