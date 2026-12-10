@@ -171,12 +171,56 @@ def _runtime_receipt() -> dict[str, Any]:
         raise KnowledgeError(exc.code, exc.detail, "runtime", exc.as_dict()) from exc
 
 
-def _job_lookup(knowledge_api: str, batch_id: str, timeout: float = 15.0) -> dict[str, Any]:
-    url = knowledge_api.rstrip("/") + "/v1/extraction-jobs?batch_id=" + urllib.parse.quote(batch_id)
+def _knowledge_token(args: argparse.Namespace) -> str:
+    """Resolve a read token for 8091 without printing or persisting it."""
+    explicit = str(getattr(args, "knowledge_token", "") or "").strip()
+    if explicit:
+        return explicit
+    env_token = str(os.environ.get("ARK_KNOWLEDGE_TOKEN") or "").strip()
+    if env_token:
+        return env_token
+    token_file = str(
+        getattr(args, "knowledge_token_file", "")
+        or os.environ.get("ARK_KNOWLEDGE_TOKEN_FILE")
+        or ""
+    ).strip()
+    if not token_file:
+        return ""
+    path = Path(token_file).expanduser()
     try:
-        status, payload = _json_url(url, timeout, {"Accept": "application/json"})
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise KnowledgeError(
+            "BLOCKED_KB_AUTH",
+            "\u65e0\u6cd5\u8bfb\u53d6 8091 token \u6587\u4ef6\uff1a" + str(path),
+            "auth",
+        ) from exc
+    if not token:
+        raise KnowledgeError("BLOCKED_KB_AUTH", "8091 token \u6587\u4ef6\u4e3a\u7a7a\uff1a" + str(path), "auth")
+    return token
+
+
+def _job_lookup(
+    knowledge_api: str,
+    batch_id: str,
+    timeout: float = 15.0,
+    token: str = "",
+) -> dict[str, Any]:
+    url = knowledge_api.rstrip("/") + "/v1/extraction-jobs?batch_id=" + urllib.parse.quote(batch_id)
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    try:
+        status, payload = _json_url(url, timeout, headers)
     except KnowledgeError as exc:
         return {"ok": False, "status": "DEGRADED", "error": exc.detail}
+    if status in (401, 403):
+        return {
+            "ok": False,
+            "status": "BLOCKED_KB_AUTH",
+            "http_status": status,
+            "payload": payload,
+        }
     jobs = payload.get("jobs") if isinstance(payload, dict) else None
     if isinstance(jobs, list) and jobs:
         job = jobs[0]
@@ -207,9 +251,17 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     node = str(getattr(args, "node", None) or "").strip() or identity.resolve()["node_id"]
     storage_api = str(getattr(args, "api", None) or DEFAULT_STORAGE_API).rstrip("/")
     knowledge_api = str(getattr(args, "knowledge_api", None) or DEFAULT_KNOWLEDGE_API).rstrip("/")
-    runtime_receipt = None if getattr(args, "dry_run", False) else _runtime_receipt()
+    dry_run = bool(getattr(args, "dry_run", False))
+    knowledge_token = "" if dry_run else _knowledge_token(args)
+    if not dry_run and not knowledge_token:
+        raise KnowledgeError(
+            "BLOCKED_KB_AUTH",
+            "\u7f3a\u5c11 8091 \u53ea\u8bfb token\uff1b\u8bbe\u7f6e ARK_KNOWLEDGE_TOKEN \u6216 --knowledge-token-file\uff080600\uff09\u540e\u91cd\u8bd5",
+            "auth",
+        )
+    runtime_receipt = None if dry_run else _runtime_receipt()
     capability_receipt = None
-    if not getattr(args, "dry_run", False) and not getattr(args, "skip_capability_check", False):
+    if not dry_run and not getattr(args, "skip_capability_check", False):
         capability_receipt = capability(storage_api, knowledge_api, float(getattr(args, "timeout", 20.0)))
     cmd = [sys.executable, str(uploader)]
     mappings = [
@@ -250,22 +302,30 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         "capability": capability_receipt,
         **{key: receipt.get(key) for key in ("group_id", "group_key", "workspace", "task_id", "topic", "node_scope", "batch_id", "trace_id", "snapshot_id", "snapshot_sha256", "file_count", "total_bytes", "changes", "blobs", "manifest")},
     }
-    if getattr(args, "dry_run", False):
+    if dry_run:
         result["state"] = "DRY_RUN"
         result["manifest_preview"] = receipt
         return result
     batch_id = str(receipt.get("batch_id") or "").strip()
     if not batch_id:
         raise KnowledgeError("UPLOAD_RECEIPT_INCOMPLETE", "上传回执缺少 batch_id", "upload", receipt)
-    job = _job_lookup(knowledge_api, batch_id, float(getattr(args, "timeout", 20.0)))
+    job = _job_lookup(
+        knowledge_api,
+        batch_id,
+        float(getattr(args, "timeout", 20.0)),
+        token=knowledge_token,
+    )
     result["extraction_job"] = job
     if not job.get("ok"):
         result["ok"] = False
         result["state"] = "PARTIAL"
-        result["code"] = "EXTRACTION_JOB_NOT_FOUND"
+        job_status = str(job.get("status") or "")
+        result["code"] = "BLOCKED_KB_AUTH" if job_status == "BLOCKED_KB_AUTH" else "EXTRACTION_JOB_NOT_FOUND"
         result["message_zh"] = "文件已上传并封存，但 8091 未找到 extraction job；不能宣称已进入提炼。"
     else:
         result["state"] = "QUEUED"
+    if result.get("code") == "BLOCKED_KB_AUTH":
+        result["message_zh"] = "\u6587\u4ef6\u5df2\u4e0a\u4f20\u5e76\u5c01\u5b58\uff0c\u4f46 8091 \u56de\u8bfb\u9274\u6743\u5931\u8d25\uff1b\u8bf7\u914d\u7f6e\u53ea\u8bfb token\uff0c\u4e0d\u80fd\u5ba3\u79f0\u5df2\u8fdb\u5165\u63d0\u70bc\u3002"
     return result
 
 

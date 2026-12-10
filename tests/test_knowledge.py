@@ -13,7 +13,12 @@ from ark_node import cli, knowledge, runtime
 
 
 def upload_args(*extra: str):
-    return cli.build_parser().parse_args(["knowledge", "upload", *extra])
+    args = ["knowledge", "upload", *extra]
+    has_token = any(item == "--knowledge-token" or item.startswith("--knowledge-token=") for item in extra)
+    has_token_file = any(item == "--knowledge-token-file" or item.startswith("--knowledge-token-file=") for item in extra)
+    if "--dry-run" not in extra and not has_token and not has_token_file:
+        args.extend(["--knowledge-token", "test-knowledge-token"])
+    return cli.build_parser().parse_args(args)
 
 
 class CapabilityTests(unittest.TestCase):
@@ -119,6 +124,26 @@ class JobLookupTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["status"], "EXTRACTION_QUEUED")
 
+    def test_job_query_uses_bearer_token(self) -> None:
+        seen = {}
+        payload = {"jobs": [{"job_id": "j-1", "state": "QUEUED"}]}
+
+        def fake_json_url(url, timeout=15.0, headers=None):
+            seen.update(headers or {})
+            return 200, payload
+
+        with mock.patch.object(knowledge, "_json_url", side_effect=fake_json_url):
+            result = knowledge._job_lookup("http://knowledge", "b-1", token="test-token")
+        self.assertTrue(result["ok"])
+        self.assertEqual(seen.get("Authorization"), "Bearer test-token")
+
+    def test_unauthorized_job_query_is_blocked_auth(self) -> None:
+        with mock.patch.object(knowledge, "_json_url", return_value=(401, {"error": "unauthorized"})):
+            result = knowledge._job_lookup("http://knowledge", "b-1", token="bad-token")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "BLOCKED_KB_AUTH")
+        self.assertEqual(result["http_status"], 401)
+
     def test_missing_job_is_not_success(self) -> None:
         with mock.patch.object(knowledge, "_json_url", return_value=(200, {"jobs": []})):
             result = knowledge._job_lookup("http://knowledge", "b-1")
@@ -135,6 +160,40 @@ class JobLookupTests(unittest.TestCase):
 
 
 class UploadFlowTests(unittest.TestCase):
+    def test_missing_knowledge_token_fails_before_upload(self) -> None:
+        args = cli.build_parser().parse_args(["knowledge", "upload", "--file", "sample.md"])
+        with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                mock.patch.object(knowledge, "_knowledge_token", return_value=""), \
+                mock.patch.object(knowledge, "_runtime_receipt", side_effect=AssertionError("runtime called")):
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge.upload(args)
+        self.assertEqual(caught.exception.code, "BLOCKED_KB_AUTH")
+        self.assertEqual(caught.exception.stage, "auth")
+
+    def test_knowledge_token_file_is_read(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            token_file = Path(tmp) / "token"
+            token_file.write_text("file-token\n", encoding="utf-8")
+            args = upload_args("--file", "sample.md", "--knowledge-token-file", str(token_file))
+            receipt = {"ok": True, "batch_id": "b-1"}
+            seen = {}
+
+            def fake_run(cmd, timeout=15.0, cwd=None, env=None):
+                return 0, json.dumps(receipt), ""
+
+            def fake_job(api, batch_id, timeout=15.0, token=""):
+                seen["token"] = token
+                return {"ok": True, "status": "QUEUED"}
+
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                    mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                    mock.patch.object(knowledge.util, "run_cmd", side_effect=fake_run), \
+                    mock.patch.object(knowledge, "_job_lookup", side_effect=fake_job):
+                result = knowledge.upload(args)
+        self.assertTrue(result["ok"])
+        self.assertEqual(seen["token"], "file-token")
+
     def test_dry_run_skips_runtime_capability_and_job(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             sample = Path(tmp) / "sample.md"

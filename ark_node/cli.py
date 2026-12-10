@@ -97,6 +97,8 @@ def build_parser() -> argparse.ArgumentParser:
     upload.add_argument("--run", default=None, help="运行号；缺省使用 NAVS")
     upload.add_argument("--topic", default=None, help="知识主题 slug")
     upload.add_argument("--scope-type", default="RUN", choices=["RUN", "TASK"])
+    upload.add_argument("--knowledge-token", default=None, help="8091 read token; prefer ARK_KNOWLEDGE_TOKEN or --knowledge-token-file")
+    upload.add_argument("--knowledge-token-file", default=None, help="0600 file containing the 8091 read token; prefer ARK_KNOWLEDGE_TOKEN_FILE")
     upload.add_argument("--subject-key", default="")
     upload.add_argument("--agent-id", default="")
     upload.add_argument("--session-id", default="")
