@@ -668,8 +668,8 @@ class KnowledgeChainTest(unittest.TestCase):
         self.assertRegex(self.catalog["version"], r"^\d+\.\d+\.\d+$")
         storage_version = read_descriptor(STORAGE_DESCRIPTOR)["version"]
         kb_version = read_descriptor(KB_DESCRIPTOR)["version"]
-        self.assertEqual("1.5.0", storage_version)
-        self.assertEqual("1.7.0", kb_version)
+        self.assertEqual("1.7.1", storage_version)
+        self.assertEqual("1.9.2", kb_version)
         entries = {
             entry["id"]: entry
             for _group, entry in all_entries(self.catalog)
