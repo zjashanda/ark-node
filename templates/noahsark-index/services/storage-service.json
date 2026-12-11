@@ -2,7 +2,7 @@
   "schema": "ark.storage-service.v1",
   "id": "svc.storage-service",
   "title": "Ark Storage Service（8090）",
-  "version": "1.5.0",
+  "version": "1.7.1",
   "endpoint": "http://10.11.63.24:8090",
   "host": {
     "name": "linux003",
@@ -17,13 +17,13 @@
   },
   "runtime": {
     "artifact": "ark_storage.py",
-    "artifact_sha256": "fbd80c31b84b7f4cc71619eedae5e63d21e1f13ac6067a0268120935c3c635c3",
+    "artifact_sha256": "735939a0a95fba6281842b3084dedb58103cb94abdd8237597eea3cfa8b1e8da",
     "unit_sha256": "a314f6fd03dec6a0074abf53657e774ad9d2c67d5000c81cc5a4da052bd20705",
     "config_sha256": "def631e075daa10b642fd013e5312c016e1ac49365d020c3601842588f9e8e93",
-    "evidence": "2026-12-10 linux003 ark-servers@a14b637 部署；健康接口 version=1.5.0；capabilities protocol=2.0.0；legacy objects 写入返回 409；monorepo tests OK",
+    "evidence": "2026-12-11 linux003 ark-servers@63d4cbc 部署；健康接口 version=1.7.1；capabilities protocol=2.0.0，supported_read_versions=[2.0.0]；legacy objects 写入返回 409；monorepo tests OK",
     "source_repo": "zjashanda/ark-servers",
     "source_subdir": "services/storage-8090",
-    "source_commit": "a14b637d771cde85edbcfaa8580c00f7b8b70a7f",
+    "source_commit": "63d4cbcd629b1c4f1fe119e9656c572be8112dce",
     "source_note": "8090 源码已迁入 ark-servers 单仓；节点工作副本为 /home/administrator/ark-servers/services/storage-8090"
   },
   "legacy": {

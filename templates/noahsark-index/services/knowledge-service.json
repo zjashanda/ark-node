@@ -2,7 +2,7 @@
   "schema": "ark.knowledge-service.v1",
   "id": "svc.knowledge-service",
   "title": "NoahsArk Knowledge Service（8091）",
-  "version": "1.7.0",
+  "version": "1.9.2",
   "endpoint": "http://10.11.63.42:8091",
   "host": {
     "name": "bszT14",
@@ -17,14 +17,14 @@
   },
   "runtime": {
     "artifact": "arkks/server.py",
-    "artifact_sha256": "add86b5515273662514fe52666b26598f9826ce373f9944360a6ecdc3d5326c7",
+    "artifact_sha256": "4bd72dadf3126467a8d21b9ded45ad95da2f6698b60462856973d96780fa5824",
     "unit_sha256": "c2e101a5ba45bbc3d87c135c633fb3e937a1229daf3d417dd68881aea7506770",
     "config_sha256": "a3ef32d8b6d3963d16e3868e981374da52a64b9a653dc2b001fc80eb5dd6c728",
     "artifact_note": "2026-12-10 节点已部署 1.7.0：capabilities、extraction job、review、lifecycle 与上传协议握手；节点工作副本为 /home/bszheng/ark-servers/services/knowledge-8091。",
     "source_repo": "zjashanda/ark-servers",
     "source_subdir": "services/knowledge-8091",
-    "source_commit": "a14b637d771cde85edbcfaa8580c00f7b8b70a7f",
-    "evidence": "2026-12-10 bszT14 ark-servers@a14b637 部署；健康接口 version=1.7.0、entries=215、freshness=fresh、degraded=[]；capabilities protocol=2.0.0；lifecycle items=35、legacy_proposals=38；monorepo tests OK"
+    "source_commit": "63d4cbcd629b1c4f1fe119e9656c572be8112dce",
+    "evidence": "2026-12-11 bszT14 ark-servers@63d4cbc 部署；健康接口 version=1.9.2、entries>=218、freshness=fresh、degraded=[]；capabilities protocol=2.0.0，supported_read_versions=[2.0.0]；legacy proposals 写入返回 410；monorepo tests OK"
   },
   "knowledge_upload_contract": {
     "schema": "ark.knowledge-upload-contract.v1",

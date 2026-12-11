@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.9.9",
+  "version": "2.9.10",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
@@ -53,7 +53,7 @@
     "schema": "ark.agent-instruction-sync.v1",
     "status": "available",
     "protocol_version": "v3-contract-1.1",
-    "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.4/manifest.json",
+    "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.5/manifest.json",
     "enforce": true,
     "preserve_markers": [
       "L1_ROLE",
@@ -183,10 +183,10 @@
     },
     {
       "id": "evidence.upload",
-      "step": "2. 上传 8090 证据",
+      "step": "2. 上传证据与知识包",
       "actor": "执行 Agent",
-      "detail": "按 evidence/results/receipts 分类写入；同 key 同 SHA 返回 200 幂等，不同 SHA 返回 409；服务端复算 SHA，失败或 SHA 不符进 quarantine。先用 8090 自助 bootstrap 取本节点 read+evidence:write token，再上传。",
-      "artifact": "evidence_ref = ark://<category>/<scope>/<key> + bytes + sha256"
+      "detail": "唯一入口是 `ark-node knowledge upload`：先把任务产物按 source_kind 组织为 knowledge_group/blob/batch，再 seal 形成 snapshot；上传前握手 8090/8091 capabilities=2.0.0。禁止 PUT /storage/v1/objects、POST /v1/proposals 或 direct candidate。收到 426/409/410 时必须先同步最新体系，不得回退旧接口。",
+      "artifact": "batch_id + snapshot_id + snapshot_sha256 + extraction_job_id + trace_id"
     },
     {
       "id": "evidence.receipt",
@@ -197,16 +197,16 @@
     },
     {
       "id": "kb.upload",
-      "step": "4. 上传知识包",
+      "step": "4. 进入提炼队列",
       "actor": "执行 Agent",
-      "detail": "执行 Agent 只调用 `ark-node knowledge upload`：先与 8090 `/storage/v1/capabilities`、8091 `/v1/capabilities` 握手，确认 knowledge_upload_protocol=2.0.0；再走 knowledge-groups/blob/batch/seal，并回读 extraction job。旧 POST /v1/proposals、direct candidate 与 objects 新写入均已退役。",
-      "artifact": "batch_id + trace_id + snapshot_id + extraction_job_id + state"
+      "detail": "上传工具只负责 batch/seal 和回读 extraction job；8091 intake 消费 outbox 后创建 QUEUED job。回执必须写 state：QUEUED 表示已进入队列，NO_JOB 表示未进入，必须报告。",
+      "artifact": "extraction_job_id + state"
     },
     {
       "id": "kb.review",
       "step": "5. 人工审核",
       "actor": "人 / 授权 Agent",
-      "detail": "核对 evidence_ref 与结论，关闭为 accepted 或 rejected；pending 不得当 active 使用，审核人、时间、原话留痕。审核/接受/拒绝/关闭必须带 write token，匿名请求一律 401/403。",
+      "detail": "只处理 8091 PENDING review request，按项目/任务/主题归拢审核包；核对 evidence_ref 与结论后写入人工决定。缺少 knowledge_group provenance 的候选进入 legacy hold，不得自动批准。审核/接受/拒绝/关闭必须带 write token，匿名请求一律 401/403。",
       "artifact": "审核结论 + entry_id"
     },
     {
@@ -1235,7 +1235,7 @@
           "kind": "service",
           "title": "Ark Storage Service（8090）",
           "status": "available",
-          "version": "1.5.0",
+          "version": "1.7.1",
           "roles": [
             "coordinator",
             "node-executor",
@@ -1247,14 +1247,14 @@
           "requires": [],
           "descriptor": "templates/noahsark-index/services/storage-service.json",
           "section": "services/*.json",
-          "summary": "8090 统一存储入口：evidence/receipts/results/artifacts 用 X-Ark-Node 免 token 上传下载；固定入口只登记在 descriptor，索引里为 endpoint_ref；路径四段 {category}/{scope}/{node}/{key}，写时强制 X-Ark-Node 与路径一致并校验 X-Expected-SHA256；未登记节点放行并记审计 node_auto_accept；上传前可调 /storage/v1/preflight 自检；单文件上限 2 GiB；staging/finalize/quarantine 与 TTS 仍走 bearer scope；数据根 /ark/*。"
+          "summary": "8090 统一存储入口：新知识只通过 knowledge-groups/blob/batch/seal 进入，旧 objects 写入返回 409；固定入口只登记在 descriptor，索引里为 endpoint_ref；业务读写必须带协议 2.0.0，否则 426。"
         },
         {
           "id": "svc.knowledge-service",
           "kind": "service",
           "title": "NoahsArk Knowledge Service（8091）",
           "status": "available",
-          "version": "1.7.0",
+          "version": "1.9.2",
           "roles": [
             "external-reader",
             "coordinator",
@@ -1266,7 +1266,7 @@
           "requires": [],
           "descriptor": "templates/noahsark-index/services/knowledge-service.json",
           "section": "services/*.json",
-          "summary": "8091 知识入口：8090 batch/seal 产生 snapshot 与 intake 事件，intake 创建 extraction job；提炼生成候选并投影为 READY_FOR_REVIEW，一条候选一个 Issue 落「知识审核」项目；审核通过后由翰林院（bszT14）执行 decision 与 promotion，人工合并 main 后 sync 变 ACTIVE。旧 proposal、direct candidate 和 objects 新写入只保留 legacy 只读。"
+          "summary": "8091 知识入口：8090 batch/seal 产生 snapshot 与 intake 事件，intake 创建 extraction job；编修按 claim/heartbeat/complete 消费，生成 candidate 与 review request；人工审核后由翰林院 promotion 写 ark-kb 并回读 entry。旧 proposal 写入返回 410，旧协议业务读写返回 426；能力发现和健康保持可读。"
         }
       ]
     },
