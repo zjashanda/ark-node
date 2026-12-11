@@ -245,7 +245,10 @@ def _job_lookup(
         }
     jobs = payload.get("jobs") if isinstance(payload, dict) else None
     if isinstance(jobs, list) and jobs:
-        job = jobs[0]
+        job = dict(jobs[0])
+        job_id = str(job.get("extraction_job_id") or job.get("job_id") or "").strip()
+        if job_id:
+            job["job_id"] = job_id
         return {"ok": True, "status": str(job.get("state") or job.get("status") or "QUEUED"), "job": job}
     return {"ok": False, "status": "NO_JOB", "http_status": status, "payload": payload}
 

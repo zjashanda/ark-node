@@ -127,6 +127,13 @@ class JobLookupTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["status"], "EXTRACTION_QUEUED")
 
+    def test_extraction_job_id_is_normalized_for_upload_receipt(self) -> None:
+        payload = {"jobs": [{"extraction_job_id": "job-1", "state": "QUEUED"}]}
+        with mock.patch.object(knowledge, "_json_url", return_value=(200, payload)):
+            result = knowledge._job_lookup("http://knowledge", "batch/1")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["job"]["job_id"], "job-1")
+
     def test_job_query_uses_bearer_token(self) -> None:
         seen = {}
         payload = {"jobs": [{"job_id": "j-1", "state": "QUEUED"}]}
