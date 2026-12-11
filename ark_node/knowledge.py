@@ -26,8 +26,10 @@ from . import identity, runtime, util
 
 PROTOCOL_VERSION = "2.0.0"
 MIN_CLIENT_VERSION = "2.0.0"
+CONTRACT_VERSION = "2.0.0"
+CLIENT_VERSION = "2.0.0"
 VENDORED_UPLOADER_FILENAME = "_upload_lstest_patch.py"
-VENDORED_UPLOADER_SHA256 = "3af02c3e73ced59d1da5d651e4b1b279e133209b6e0ab0c2f656738fae6b149a"
+VENDORED_UPLOADER_SHA256 = "dc22d87a5e4120841278c890db320d69e8f9383701e1e269a9bfccfc93f960d6"
 VENDORED_UPLOADER_SOURCE = "lstest@8c4b8849bf25967bc86db9113481a6d86aa330c6"
 DEFAULT_STORAGE_API = os.environ.get("ARK_STORAGE_API", "http://10.11.63.24:8090")
 DEFAULT_KNOWLEDGE_API = os.environ.get("ARK_KNOWLEDGE_API", "http://10.11.63.42:8091")
@@ -69,7 +71,14 @@ def _version_tuple(value: str) -> tuple[int, int, int]:
 
 
 def _json_url(url: str, timeout: float = 15.0, headers: Optional[dict[str, str]] = None) -> tuple[int, Any]:
-    request = urllib.request.Request(url, headers=headers or {"Accept": "application/json"})
+    request_headers = {
+        "Accept": "application/json",
+        "X-Ark-Contract-Version": CONTRACT_VERSION,
+        "X-Ark-Client-Version": CLIENT_VERSION,
+        "X-Ark-Client-Id": "ark-node",
+    }
+    request_headers.update(headers or {})
+    request = urllib.request.Request(url, headers=request_headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read()
@@ -215,7 +224,12 @@ def _job_lookup(
     token: str = "",
 ) -> dict[str, Any]:
     url = knowledge_api.rstrip("/") + "/v1/extraction-jobs?batch_id=" + urllib.parse.quote(batch_id)
-    headers = {"Accept": "application/json"}
+    headers = {
+        "Accept": "application/json",
+        "X-Ark-Contract-Version": CONTRACT_VERSION,
+        "X-Ark-Client-Version": CLIENT_VERSION,
+        "X-Ark-Client-Id": "ark-node",
+    }
     if token:
         headers["Authorization"] = "Bearer " + token
     try:

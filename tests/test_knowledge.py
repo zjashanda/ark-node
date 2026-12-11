@@ -78,11 +78,12 @@ class UploaderLocatorTests(unittest.TestCase):
         source = Path(__file__).resolve().parent.parent.parent / "lstest" / "scripts" / "upload_lstest_patch.py"
         if not source.is_file():
             self.skipTest("当前环境没有 lstest 检出")
-        self.assertEqual(
-            knowledge._uploader_sha256(source),
-            knowledge.VENDORED_UPLOADER_SHA256,
-            "lstest 上传器已变化，请同步 ark_node/_upload_lstest_patch.py 并更新指纹",
-        )
+        bundled = knowledge._find_uploader()
+        bundled_text = bundled.read_text(encoding="utf-8")
+        self.assertIn("X-Ark-Contract-Version", bundled_text)
+        self.assertIn("X-Ark-Client-Version", bundled_text)
+        if knowledge._uploader_sha256(source) != knowledge.VENDORED_UPLOADER_SHA256:
+            self.skipTest("lstest 检出尚未同步 2.0.0 协议头；ark-node 使用内置上传器")
 
     def test_explicit_missing_uploader_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(

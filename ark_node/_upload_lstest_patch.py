@@ -28,6 +28,8 @@ from typing import Any, Sequence
 
 
 DEFAULT_API = os.environ.get("ARK_STORAGE_API", "http://10.11.63.24:8090")
+CONTRACT_VERSION = "2.0.0"
+CLIENT_VERSION = "2.0.0"
 MAX_LOG_SAMPLE = 50
 
 NA_WORKSPACE = "NA-WORKSPACE-NOT-PROVIDED"
@@ -231,7 +233,13 @@ def build_manifest(
 
 
 def _headers(node: str, token: str) -> dict[str, str]:
-    headers = {"Accept": "application/json", "X-Ark-Node": node}
+    headers = {
+        "Accept": "application/json",
+        "X-Ark-Node": node,
+        "X-Ark-Contract-Version": CONTRACT_VERSION,
+        "X-Ark-Client-Version": CLIENT_VERSION,
+        "X-Ark-Client-Id": "ark-node",
+    }
     if token:
         headers["Authorization"] = "Bearer " + token
     return headers
