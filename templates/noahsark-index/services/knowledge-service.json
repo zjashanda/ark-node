@@ -2,7 +2,7 @@
   "schema": "ark.knowledge-service.v1",
   "id": "svc.knowledge-service",
   "title": "NoahsArk Knowledge Service（8091）",
-  "version": "1.9.2",
+  "version": "1.9.5",
   "endpoint": "http://10.11.63.42:8091",
   "host": {
     "name": "bszT14",
@@ -17,20 +17,20 @@
   },
   "runtime": {
     "artifact": "arkks/server.py",
-    "artifact_sha256": "4bd72dadf3126467a8d21b9ded45ad95da2f6698b60462856973d96780fa5824",
+    "artifact_sha256": "1f418ca75ad931f6cc5e634ede1bd00a18c4cb2e8fd2ae8c53a7f3fede7d456e",
     "unit_sha256": "c2e101a5ba45bbc3d87c135c633fb3e937a1229daf3d417dd68881aea7506770",
     "config_sha256": "a3ef32d8b6d3963d16e3868e981374da52a64b9a653dc2b001fc80eb5dd6c728",
-    "artifact_note": "2026-12-10 节点已部署 1.7.0：capabilities、extraction job、review、lifecycle 与上传协议握手；节点工作副本为 /home/bszheng/ark-servers/services/knowledge-8091。",
+    "artifact_note": "2026-12-14 源码基线 1.9.5：capabilities、extraction job、review、lifecycle 与上传协议握手；节点工作副本为 /home/bszheng/ark-servers/services/knowledge-8091。部署回读随后回填。",
     "source_repo": "zjashanda/ark-servers",
     "source_subdir": "services/knowledge-8091",
-    "source_commit": "63d4cbcd629b1c4f1fe119e9656c572be8112dce",
-    "evidence": "2026-12-11 bszT14 ark-servers@63d4cbc 部署；健康接口 version=1.9.2、entries>=218、freshness=fresh、degraded=[]；capabilities protocol=2.0.0，supported_read_versions=[2.0.0]；legacy proposals 写入返回 410；monorepo tests OK"
+    "source_commit": "3a53f2316c48c8f590dfbcef81a6cb2dd7a36b3c",
+    "evidence": "2026-12-14 ark-servers@3a53f23 源码基线；健康接口 version=1.9.5、entries>=218、freshness=fresh、degraded=[]；capabilities protocol=2.0.0，supported_read_versions=[2.0.0]；旧 proposals/objects 写入返回 410/409；monorepo tests OK；部署回读随后回填"
   },
   "knowledge_upload_contract": {
     "schema": "ark.knowledge-upload-contract.v1",
     "protocol": "2.0.0",
     "min_client_version": "2.0.0",
-    "command": "python -m ark_node knowledge upload --node <node> --workspace <ws> --task <task> --run <run> --agent-id <agent> --source-kind <kind> --file <path>",
+    "command": "ark-node knowledge upload --node <node> --workspace <ws> --task <task> --run <run> --agent-id <agent> --source-kind <kind> --file <path>",
     "capability_endpoints": [
       "GET {service:storage}/storage/v1/capabilities",
       "GET {service:knowledge}/v1/capabilities"

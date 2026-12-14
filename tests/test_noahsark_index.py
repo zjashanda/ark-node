@@ -669,7 +669,7 @@ class KnowledgeChainTest(unittest.TestCase):
         storage_version = read_descriptor(STORAGE_DESCRIPTOR)["version"]
         kb_version = read_descriptor(KB_DESCRIPTOR)["version"]
         self.assertEqual("1.7.1", storage_version)
-        self.assertEqual("1.9.2", kb_version)
+        self.assertEqual("1.9.5", kb_version)
         entries = {
             entry["id"]: entry
             for _group, entry in all_entries(self.catalog)
@@ -884,7 +884,7 @@ class KnowledgeChainTest(unittest.TestCase):
         contract = read_descriptor(KB_DESCRIPTOR)["knowledge_upload_contract"]
         self.assertEqual("ark.knowledge-upload-contract.v1", contract["schema"])
         self.assertEqual("2.0.0", contract["protocol"])
-        self.assertIn("ark_node knowledge upload", contract["command"])
+        self.assertIn("ark-node knowledge upload", contract["command"])
         self.assertEqual(
             [
                 "GET {service:storage}/storage/v1/capabilities",
