@@ -204,6 +204,9 @@ def read_layer(source_dir, layer):
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise LayerError(EXIT_FAILED, "%s 层不是合法 UTF-8：%s" % (layer, exc))
+    # Checkout line endings must not change published bytes: a Windows worktree
+    # (CRLF) and the release git worktree (LF) have to build the same package.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     validate_layer_markers(layer, text)
     body = _extract_layer_body(layer, text)
     validate_package_body(layer, body)

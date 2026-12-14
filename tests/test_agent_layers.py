@@ -138,6 +138,25 @@ class ValidPackageTests(unittest.TestCase):
             _, out_dir = built_package(raw)
             self.assertTrue((out_dir / "manifest.json").is_file())
 
+    def test_crlf_and_lf_sources_build_identical_package(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            lf_source = make_source(root / "lf", L2_TEXT, L3_TEXT)
+            crlf_root = root / "crlf"
+            crlf_source = make_source(
+                crlf_root,
+                L2_TEXT.replace("\n", "\r\n"),
+                L3_TEXT.replace("\n", "\r\n"),
+            )
+            agent.build(lf_source, root / "lf-out")
+            agent.build(crlf_source, root / "crlf-out")
+            for name in ("l2.md", "l3.md", "manifest.json"):
+                self.assertEqual(
+                    (root / "lf-out" / name).read_bytes(),
+                    (root / "crlf-out" / name).read_bytes(),
+                    name,
+                )
+
 
 class BootstrapIntegrationTests(unittest.TestCase):
     def test_bootstrap_consumes_package_versions_and_three_marker_blocks(self):
