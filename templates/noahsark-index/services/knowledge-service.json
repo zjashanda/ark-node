@@ -2,7 +2,7 @@
   "schema": "ark.knowledge-service.v1",
   "id": "svc.knowledge-service",
   "title": "NoahsArk Knowledge Service（8091）",
-  "version": "1.9.5",
+  "version": "1.9.6",
   "endpoint": "http://10.11.63.42:8091",
   "host": {
     "name": "bszT14",
@@ -17,14 +17,14 @@
   },
   "runtime": {
     "artifact": "arkks/server.py",
-    "artifact_sha256": "1f418ca75ad931f6cc5e634ede1bd00a18c4cb2e8fd2ae8c53a7f3fede7d456e",
+    "artifact_sha256": "ce6546e46853fa72465d058414978ec84f62d0b4417c34bea3da6b4bf948643d",
     "unit_sha256": "c2e101a5ba45bbc3d87c135c633fb3e937a1229daf3d417dd68881aea7506770",
-    "config_sha256": "a3ef32d8b6d3963d16e3868e981374da52a64b9a653dc2b001fc80eb5dd6c728",
-    "artifact_note": "2026-12-14 源码基线 1.9.5：capabilities、extraction job、review、lifecycle 与上传协议握手；节点工作副本为 /home/bszheng/ark-servers/services/knowledge-8091。部署回读随后回填。",
+    "config_sha256": "14f8275e3a6ed1e03a3e1657e6066406e37e67d79c96cf32ab0d5b5d2353876d",
+    "artifact_note": "2026-12-14 源码基线 1.9.6：capabilities、extraction job、review、lifecycle、上传协议握手，以及 lifecycle task/node 别名筛选；节点工作副本为 /home/bszheng/ark-servers/services/knowledge-8091。",
     "source_repo": "zjashanda/ark-servers",
     "source_subdir": "services/knowledge-8091",
-    "source_commit": "3a53f2316c48c8f590dfbcef81a6cb2dd7a36b3c",
-    "evidence": "2026-12-14 ark-servers@3a53f23 源码基线；健康接口 version=1.9.5、entries>=218、freshness=fresh、degraded=[]；capabilities protocol=2.0.0，supported_read_versions=[2.0.0]；旧 proposals/objects 写入返回 410/409；monorepo tests OK；部署回读随后回填"
+    "source_commit": "da7a19db46c1d55c5f4c76459837c4794b4797c0",
+    "evidence": "2026-12-14 ark-servers@da7a19d；user systemd active；/healthz version=1.9.6、entries=229、freshness=fresh、degraded=[]；capabilities contract=2.0.0；lifecycle 可按 task_id=HALL-161 与 node=pvm1005 命中；8091 269 tests OK (2 skipped)。"
   },
   "knowledge_upload_contract": {
     "schema": "ark.knowledge-upload-contract.v1",
@@ -619,45 +619,41 @@
   "baseline": {
     "source": {
       "ref": "ark-kb main",
-      "commit": "3083923eeb43e5784abf524ce2ff7e3616ac0517"
+      "commit": "e7df834105a2e3590264500fadb183dc6bce6127"
     },
     "indexed": {
-      "commit": "3083923eeb43e5784abf524ce2ff7e3616ac0517",
-      "built_at": "2026-11-16 20:09:30"
+      "commit": "e7df834105a2e3590264500fadb183dc6bce6127",
+      "built_at": "2026-12-14 21:44:09"
     },
-    "observed_at": "2026-11-16 20:10:57",
-    "entries": 130,
+    "observed_at": "2026-12-14 21:44:09",
+    "entries": 229,
     "documents": 409,
     "chunks": 7514,
-    "evidence": "NOAH-103 节点侧执行回执（bszT14）：source/indexed/head 三者一致、freshness=fresh、/healthz entries=130、degraded=[]。"
+    "evidence": "2026-12-14 节点侧回读（bszT14）：source_commit=indexed_commit=head_commit=e7df834，freshness=fresh，/healthz entries=229，degraded=[]。"
   },
   "verification": {
     "state": "node-receipt",
-    "receipt": "NOAH-103 节点侧执行回执，2026-11-16 12:14:06（UTC 记录），对应北京时间 2026-11-16 20:14:06",
-    "probed_at": "2026-11-16 20:09:30",
+    "receipt": "2026-12-14 bszT14 da7a19d 节点回读与 HALL-161 生命周期别名验收",
+    "probed_at": "2026-12-14 21:44:09",
     "confirmed": [
       "healthz-200",
-      "search-200",
-      "entry-detail-200",
-      "legacy-proposal-history-readonly",
-      "legacy-proposal-close-auth-required",
-      "sync-status-200",
-      "sync-pull-200",
-      "webhook-202",
-      "bearer-token-401",
-      "scope-403",
-      "legacy-invalid-proposal-400",
-      "systemd-autostart",
-      "candidates-create-201",
-      "candidates-decision-mika-200",
-      "promotion-packet-200",
-      "promotion-state-advance",
-      "services-discovery-200",
-      "curator-notify-issue-created",
-      "source-in-ark-servers@a14b637"
+      "health-version-1.9.6",
+      "entries-229",
+      "source-indexed-head-e7df834",
+      "freshness-fresh",
+      "degraded-empty",
+      "capabilities-contract-2.0.0",
+      "lifecycle-task-alias-HALL-161",
+      "lifecycle-node-alias-pvm1005",
+      "group-active-kg-bca6f286589587a9a347bd57",
+      "old-group-superseded-kg-cc9ea57469d652436c994e81",
+      "search-HALL-161-first-kb-run-4752a2f09ce3",
+      "user-systemd-active",
+      "source-in-ark-servers@da7a19d",
+      "tests-269-ok-2-skipped"
     ],
     "pending": [
-      "从索引发布侧执行的在线探测回执（check-services.py --probe）",
+      "2.9.19 正式发布后的索引侧在线探测回执（check-services.py --probe）",
       "1006 备份启用"
     ],
     "rule": "confirmed 只列节点回执里出现过的结论；没有实时探测前不得写成已验证在线。"
