@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.9.16",
+  "version": "2.9.17",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
@@ -1606,13 +1606,13 @@
           "kind": "git",
           "title": "burner · 烧录工具集",
           "status": "available",
-          "version": "main@5ba5da1c9ecf",
+          "version": "main@da3c4e7a765b",
           "roles": [
             "hardware-bench"
           ],
           "requires": [],
           "git": "zjashanda/burner",
-          "commit": "5ba5da1c9ecf73584acec6bc4b2b10c5d7e33be9",
+          "commit": "da3c4e7a765b10888677c8fde49a14dd2b307999",
           "summary": "核心烧录流水线，已吸收 tcl-device-autoburn 与 burn_bundle 两个入口。"
         },
         {
