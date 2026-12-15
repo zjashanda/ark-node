@@ -201,18 +201,32 @@ def _knowledge_token(args: argparse.Namespace) -> str:
         or os.environ.get("ARK_KNOWLEDGE_TOKEN_FILE")
         or ""
     ).strip()
+    auto_discovered = False
+    if not token_file:
+        for candidate in (
+            Path.home() / ".config" / "ark" / "knowledge.token",
+            Path.home() / ".ark" / "knowledge.token",
+        ):
+            if candidate.is_file():
+                token_file = str(candidate)
+                auto_discovered = True
+                break
     if not token_file:
         return ""
     path = Path(token_file).expanduser()
     try:
         token = path.read_text(encoding="utf-8").strip()
     except OSError as exc:
+        if auto_discovered:
+            return ""
         raise KnowledgeError(
             "BLOCKED_KB_AUTH",
             "\u65e0\u6cd5\u8bfb\u53d6 8091 token \u6587\u4ef6\uff1a" + str(path),
             "auth",
         ) from exc
     if not token:
+        if auto_discovered:
+            return ""
         raise KnowledgeError("BLOCKED_KB_AUTH", "8091 token \u6587\u4ef6\u4e3a\u7a7a\uff1a" + str(path), "auth")
     return token
 
@@ -360,12 +374,6 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     knowledge_api = str(getattr(args, "knowledge_api", None) or DEFAULT_KNOWLEDGE_API).rstrip("/")
     dry_run = bool(getattr(args, "dry_run", False))
     knowledge_token = "" if dry_run else _knowledge_token(args)
-    if not dry_run and not knowledge_token:
-        raise KnowledgeError(
-            "BLOCKED_KB_AUTH",
-            "\u7f3a\u5c11 8091 \u53ea\u8bfb token\uff1b\u8bbe\u7f6e ARK_KNOWLEDGE_TOKEN \u6216 --knowledge-token-file\uff080600\uff09\u540e\u91cd\u8bd5",
-            "auth",
-        )
     runtime_receipt = None if dry_run else _runtime_receipt()
     capability_receipt = None
     if not dry_run and not getattr(args, "skip_capability_check", False):
@@ -441,6 +449,10 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     )
     result["extraction_job"] = job
     result["job_state"] = job.get("status")
+    result["knowledge_auth"] = {
+        "token_present": bool(knowledge_token),
+        "mode": "token" if knowledge_token else "anonymous",
+    }
     result["job_wait_elapsed_ms"] = job.get("elapsed_ms", 0)
     result["job_wait_attempts"] = job.get("attempts", 0)
     job_data = job.get("job") if isinstance(job.get("job"), dict) else {}
@@ -462,7 +474,11 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     else:
         result["state"] = "QUEUED"
     if result.get("code") == "BLOCKED_KB_AUTH":
-        result["message_zh"] = "\u6587\u4ef6\u5df2\u4e0a\u4f20\u5e76\u5c01\u5b58\uff0c\u4f46 8091 \u56de\u8bfb\u9274\u6743\u5931\u8d25\uff1b\u8bf7\u914d\u7f6e\u53ea\u8bfb token\uff0c\u4e0d\u80fd\u5ba3\u79f0\u5df2\u8fdb\u5165\u63d0\u70bc\u3002"
+        result["message_zh"] = (
+            "\u6587\u4ef6\u5df2\u4e0a\u4f20\u5e76\u5c01\u5b58\uff0c\u4f46 8091 \u56de\u8bfb\u9274\u6743\u5931\u8d25\uff1b"
+            "\u8bf7\u540c\u6b65\u6700\u65b0 ark-node\uff08\u53d7\u4fe1\u8282\u70b9\u514d token\uff09\u6216\u914d\u7f6e "
+            "ARK_KNOWLEDGE_TOKEN_FILE\uff0c\u4e0d\u80fd\u5ba3\u79f0\u5df2\u8fdb\u5165\u63d0\u70bc\u3002"
+        )
     return result
 
 

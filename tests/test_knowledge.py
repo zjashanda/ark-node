@@ -230,15 +230,37 @@ class UploadPreflightTests(unittest.TestCase):
 
 
 class UploadFlowTests(unittest.TestCase):
-    def test_missing_knowledge_token_fails_before_upload(self) -> None:
-        args = cli.build_parser().parse_args(["knowledge", "upload", "--file", "sample.md"])
+    def test_missing_knowledge_token_does_not_block_upload(self) -> None:
+        args = cli.build_parser().parse_args([
+            "knowledge", "upload", "--file", "sample.md", "--job-wait-seconds", "0",
+        ])
+        receipt = {"ok": True, "batch_id": "b-1"}
         with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
                 mock.patch.object(knowledge, "_knowledge_token", return_value=""), \
-                mock.patch.object(knowledge, "_runtime_receipt", side_effect=AssertionError("runtime called")):
-            with self.assertRaises(knowledge.KnowledgeError) as caught:
-                knowledge.upload(args)
-        self.assertEqual(caught.exception.code, "BLOCKED_KB_AUTH")
-        self.assertEqual(caught.exception.stage, "auth")
+                mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(receipt), "")), \
+                mock.patch.object(knowledge, "_job_lookup", return_value={"ok": True, "status": "QUEUED"}):
+            result = knowledge.upload(args)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["knowledge_auth"]["mode"], "anonymous")
+
+    def test_missing_token_job_auth_failure_is_partial_after_upload(self) -> None:
+        args = cli.build_parser().parse_args([
+            "knowledge", "upload", "--file", "sample.md", "--job-wait-seconds", "0",
+        ])
+        receipt = {"ok": True, "batch_id": "b-1"}
+        with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                mock.patch.object(knowledge, "_knowledge_token", return_value=""), \
+                mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(receipt), "")), \
+                mock.patch.object(knowledge, "_job_lookup", return_value={"ok": False, "status": "BLOCKED_KB_AUTH"}):
+            result = knowledge.upload(args)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["state"], "PARTIAL")
+        self.assertEqual(result["code"], "BLOCKED_KB_AUTH")
+        self.assertIn("\u5df2\u4e0a\u4f20", result["message_zh"])
 
     def test_knowledge_token_file_is_read(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -263,6 +285,17 @@ class UploadFlowTests(unittest.TestCase):
                 result = knowledge.upload(args)
         self.assertTrue(result["ok"])
         self.assertEqual(seen["token"], "file-token")
+
+    def test_default_knowledge_token_file_is_discovered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            token_file = home / ".config" / "ark" / "knowledge.token"
+            token_file.parent.mkdir(parents=True)
+            token_file.write_text("home-token\n", encoding="utf-8")
+            args = cli.build_parser().parse_args(["knowledge", "upload", "--file", "sample.md"])
+            with mock.patch.object(knowledge.Path, "home", return_value=home):
+                token = knowledge._knowledge_token(args)
+        self.assertEqual(token, "home-token")
 
     def test_dry_run_skips_runtime_capability_and_job(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
