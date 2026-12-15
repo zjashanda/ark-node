@@ -46,6 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     # ----------------------------------------------------------- identity
     ident = sub.add_parser("identity", help="解析节点身份")
     ident.add_argument("--node-id", default=None, help="显式指定 node_id（最高优先级）")
+    ident.add_argument("--hostname", default=None, help="显式指定 hostname；缺省读取本机主机名")
     ident.add_argument("--root", default=None, help="工作根目录，默认 $HOME")
     ident.add_argument("--json", action="store_true", help="机器可读输出")
 
@@ -91,6 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
     upload.add_argument("--api", default=None, help="8090 存储 API")
     upload.add_argument("--knowledge-api", default=None, help="8091 知识 API")
     upload.add_argument("--node", default=None, help="节点名；缺省从 identity 解析")
+    upload.add_argument("--hostname", default=None, help="主机名；缺省从 identity 解析")
     upload.add_argument("--token", default=None, help="存储 token；优先使用环境变量 ARK_STORAGE_TOKEN")
     upload.add_argument("--workspace", default=None, help="工作区；缺省使用 NAVS")
     upload.add_argument("--task", default=None, help="任务号；缺省使用 NAVS")
@@ -103,7 +105,7 @@ def build_parser() -> argparse.ArgumentParser:
     upload.add_argument("--agent-id", default="")
     upload.add_argument("--session-id", default="")
     upload.add_argument("--actor-type", default="", choices=["", "agent", "session"])
-    upload.add_argument("--ip", default=None, help="声明 IP；缺省使用 NAVS")
+    upload.add_argument("--ip", default=None, help="声明 IP；缺省使用 identity 自动探测的主 IP")
     upload.add_argument("--source-kind", default=None, help="资料类型")
     upload.add_argument("--task-dir", default="", help="lstest 任务目录；execution-evidence 必填")
     upload.add_argument("--run-dir", default="", help="lstest 结果目录；缺省取 task-dir/result 下最新运行")

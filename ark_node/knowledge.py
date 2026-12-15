@@ -29,7 +29,7 @@ MIN_CLIENT_VERSION = "2.0.0"
 CONTRACT_VERSION = "2.0.0"
 CLIENT_VERSION = "2.0.0"
 VENDORED_UPLOADER_FILENAME = "_upload_lstest_patch.py"
-VENDORED_UPLOADER_SHA256 = "dc22d87a5e4120841278c890db320d69e8f9383701e1e269a9bfccfc93f960d6"
+VENDORED_UPLOADER_SHA256 = "edf7ea07314070d4a5035ee5ce90962bcd0b76bfc332fb4681eda53eee0a67b1"
 VENDORED_UPLOADER_SOURCE = "lstest@8c4b8849bf25967bc86db9113481a6d86aa330c6"
 DEFAULT_STORAGE_API = os.environ.get("ARK_STORAGE_API", "http://10.11.63.24:8090")
 DEFAULT_KNOWLEDGE_API = os.environ.get("ARK_KNOWLEDGE_API", "http://10.11.63.42:8091")
@@ -212,7 +212,6 @@ def _knowledge_token(args: argparse.Namespace) -> str:
         or os.environ.get("ARK_KNOWLEDGE_TOKEN_FILE")
         or ""
     ).strip()
-    auto_discovered = False
     if not token_file:
         for candidate in (
             Path.home() / ".config" / "ark" / "knowledge.token",
@@ -220,25 +219,14 @@ def _knowledge_token(args: argparse.Namespace) -> str:
         ):
             if candidate.is_file():
                 token_file = str(candidate)
-                auto_discovered = True
                 break
     if not token_file:
         return ""
     path = Path(token_file).expanduser()
     try:
         token = path.read_text(encoding="utf-8").strip()
-    except OSError as exc:
-        if auto_discovered:
-            return ""
-        raise KnowledgeError(
-            "BLOCKED_KB_AUTH",
-            "\u65e0\u6cd5\u8bfb\u53d6 8091 token \u6587\u4ef6\uff1a" + str(path),
-            "auth",
-        ) from exc
-    if not token:
-        if auto_discovered:
-            return ""
-        raise KnowledgeError("BLOCKED_KB_AUTH", "8091 token \u6587\u4ef6\u4e3a\u7a7a\uff1a" + str(path), "auth")
+    except OSError:
+        return ""
     return token
 
 
@@ -641,8 +629,14 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     lstest_gate = _preflight_execution_evidence(args, file_paths)
     files = [path.relative_to(root).as_posix() for path in file_paths]
     uploader = _find_uploader()
-    node = str(getattr(args, "node", None) or "").strip() or identity.resolve()["node_id"]
     storage_api = str(getattr(args, "api", None) or DEFAULT_STORAGE_API).rstrip("/")
+    identity_info = identity.resolve(
+        hostname=getattr(args, "hostname", None),
+        storage_api=storage_api,
+    )
+    node = str(getattr(args, "node", None) or "").strip() or identity_info["node_id"]
+    hostname = str(identity_info.get("hostname") or identity.NA_HOSTNAME).strip() or identity.NA_HOSTNAME
+    declared_ip = str(getattr(args, "ip", None) or identity_info.get("primary_ip") or NA_IP).strip() or NA_IP
     knowledge_api = str(getattr(args, "knowledge_api", None) or DEFAULT_KNOWLEDGE_API).rstrip("/")
     dry_run = bool(getattr(args, "dry_run", False))
     knowledge_token = "" if dry_run else _knowledge_token(args)
@@ -655,12 +649,13 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     uploader_out: Path | None = None
     cmd = [sys.executable, str(uploader)]
     mappings = [
-        ("--api", storage_api), ("--node", node), ("--workspace", getattr(args, "workspace", None) or NA_WORKSPACE),
+        ("--api", storage_api), ("--node", node), ("--hostname", hostname),
+        ("--workspace", getattr(args, "workspace", None) or NA_WORKSPACE),
         ("--task", getattr(args, "task", None) or NA_TASK), ("--run", getattr(args, "run", None) or NA_RUN),
         ("--topic", topic), ("--scope-type", getattr(args, "scope_type", None) or "RUN"),
         ("--subject-key", subject_key), ("--agent-id", getattr(args, "agent_id", "") or ""),
         ("--session-id", getattr(args, "session_id", "") or ""), ("--actor-type", getattr(args, "actor_type", "") or ""),
-        ("--ip", getattr(args, "ip", None) or NA_IP), ("--source-kind", getattr(args, "source_kind", None) or NA_SOURCE_KIND),
+        ("--ip", declared_ip), ("--source-kind", getattr(args, "source_kind", None) or NA_SOURCE_KIND),
         ("--base-commit", getattr(args, "base_commit", "") or ""), ("--base-version", getattr(args, "base_version", "") or ""),
         ("--checks", checks), ("--log-sample", getattr(args, "log_sample", "") or ""),
         ("--log-sample-note", getattr(args, "log_sample_note", "") or ""), ("--source-ref", getattr(args, "source_ref", "") or ""),
@@ -695,6 +690,14 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     result: dict[str, Any] = {
         "ok": True,
         "state": "UPLOADED",
+        "upload_state": "UPLOADED",
+        "upload_ok": True,
+        "complete": False,
+        "node_id": node,
+        "hostname": hostname,
+        "primary_ip": declared_ip,
+        "ip_addresses": identity_info.get("ip_addresses") or [],
+        "ip_source": identity_info.get("ip_source") or "NAVS",
         "protocol_version": PROTOCOL_VERSION,
         "uploader": str(uploader),
         "runtime": runtime_receipt,
@@ -704,6 +707,8 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     }
     if dry_run:
         result["state"] = "DRY_RUN"
+        result["upload_state"] = "DRY_RUN"
+        result["upload_ok"] = False
         result["manifest_preview"] = receipt
         if out_path is not None:
             util.atomic_write_json(out_path, result)
@@ -721,6 +726,8 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     )
     result["extraction_job"] = job
     result["job_state"] = job.get("status")
+    result["extraction_state"] = job.get("status")
+    result["extraction_ok"] = bool(job.get("ok"))
     result["knowledge_auth"] = {
         "token_present": bool(knowledge_token),
         "mode": "token" if knowledge_token else "anonymous",
@@ -731,8 +738,9 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     if job_data.get("job_id"):
         result["extraction_job_id"] = job_data["job_id"]
     if not job.get("ok"):
-        result["ok"] = False
         result["state"] = "PARTIAL"
+        result["complete"] = False
+        result["blocking_stage"] = "extraction_job_read"
         job_status = str(job.get("status") or "")
         if job_status == "BLOCKED_KB_AUTH":
             result["code"] = "BLOCKED_KB_AUTH"
@@ -745,6 +753,7 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         result["message_zh"] = "文件已上传并封存，但 8091 未找到 extraction job；不能宣称已进入提炼。"
     else:
         result["state"] = "QUEUED"
+        result["complete"] = True
     if result.get("code") == "BLOCKED_KB_AUTH":
         result["message_zh"] = (
             "\u6587\u4ef6\u5df2\u4e0a\u4f20\u5e76\u5c01\u5b58\uff0c\u4f46 8091 \u56de\u8bfb\u9274\u6743\u5931\u8d25\uff1b"

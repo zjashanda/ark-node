@@ -53,7 +53,7 @@
     "schema": "ark.agent-instruction-sync.v1",
     "status": "available",
     "protocol_version": "v3-contract-1.1",
-    "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.12/manifest.json",
+    "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.13/manifest.json",
     "enforce": true,
     "preserve_markers": [
       "L1_ROLE",
@@ -1235,7 +1235,7 @@
           "kind": "service",
           "title": "Ark Storage Service（8090）",
           "status": "available",
-          "version": "1.7.2",
+          "version": "1.7.3",
           "roles": [
             "coordinator",
             "node-executor",
@@ -1254,7 +1254,7 @@
           "kind": "service",
           "title": "NoahsArk Knowledge Service（8091）",
           "status": "available",
-          "version": "1.9.10",
+          "version": "1.9.11",
           "roles": [
             "external-reader",
             "coordinator",

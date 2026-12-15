@@ -35,13 +35,18 @@ MAX_LOG_SAMPLE = 50
 NA_WORKSPACE = "NA-WORKSPACE-NOT-PROVIDED"
 NA_TASK = "NA-TASK-ID-UNLINKED"
 NA_RUN = "NA-RUN-ID-NOT-APPLICABLE"
+NA_NODE = "NA-NODE-ID-NOT-PROVIDED"
+NA_HOSTNAME = "NA-HOSTNAME-NOT-PROVIDED"
 NA_AGENT = "NA-ACTOR-AGENT-NOT-APPLICABLE"
 NA_SESSION = "NA-ACTOR-SESSION-NOT-APPLICABLE"
 NA_IP = "NA-DECLARED-IP-NOT-PROVIDED"
+NA_NODE_IP = "NA-NODE-IP-NOT-REGISTERED"
 NA_BASE_VERSION = "NA-BASE-VERSION-NOT-PROVIDED"
 NA_BASE_COMMIT = "NA-BASE-COMMIT-NOT-APPLICABLE"
 NA_LOG_NOTE = "NA-LOG-SAMPLE-NOTE-NOT-PROVIDED"
 NA_BASE_SNAPSHOT = "NA-SNAPSHOT-ID-NOT-APPLICABLE"
+DEFAULT_NODE = ((os.environ.get("COMPUTERNAME") or "").strip()
+                or (socket.gethostname() or "").strip())
 
 SOURCE_KINDS = (
     "execution-evidence", "document", "plan", "skill", "reference",
@@ -136,6 +141,7 @@ def _session_identity(node: str, task: str, run: str, agent_id: str,
 
 def build_manifest(
     *, node: str, task: str, run: str, base_commit: str, base_version: str,
+    hostname: str = "",
     files: Sequence[Path], checks: dict[str, Any], log_sample: list[str],
     log_sample_note: str, root: Path,
     workspace: str = "noahsark", topic: str = "test-plan",
@@ -162,9 +168,7 @@ def build_manifest(
         commit = NA_BASE_COMMIT
     if not files:
         raise ValueError("至少提供一个 --file")
-    node_value = node.strip()
-    if not node_value:
-        raise ValueError("node 不能为空")
+    node_value = node.strip() or NA_NODE
     workspace_value = (workspace or NA_WORKSPACE).strip().lower()
     topic_value = (topic or "general").strip().lower()
     scope = (scope_type or "RUN").strip().upper()
@@ -202,10 +206,13 @@ def build_manifest(
             "disposition": disposition,
         })
 
+    declared_ip_value = declared_ip.strip() or NA_IP
+    node_ip_value = (declared_ip_value if declared_ip_value != NA_IP else NA_NODE_IP)
     manifest: dict[str, Any] = {
         "schema": "lstest.patch-upload.v2",
         "node": node_value,
         "node_scope": node_value,
+        "hostname": hostname.strip() or NA_HOSTNAME,
         "workspace": workspace_value,
         "task": task_value,
         "task_id": task_value,
@@ -217,7 +224,8 @@ def build_manifest(
         "actor_type": kind,
         "agent_id": agent_value,
         "session_id": session_value,
-        "declared_ip": declared_ip.strip() or NA_IP,
+        "declared_ip": declared_ip_value,
+        "node_ip": node_ip_value,
         "base_commit": commit,
         "base_version": base_version.strip() or NA_BASE_VERSION,
         "source_kind": kind_source,
@@ -482,7 +490,7 @@ def upload_group(
         "changes": changes,
         "execution_context": {
             "node": node,
-            "node_ip": manifest.get("declared_ip") or NA_IP,
+            "node_ip": manifest.get("node_ip") or NA_NODE_IP,
             "workspace": manifest["workspace"],
             "task_id": manifest["task_id"],
             "run_id": manifest["run_id"],
@@ -522,7 +530,8 @@ def upload_group(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="上传验证过的 lstest 修改到 8090 知识包")
     parser.add_argument("--api", default=DEFAULT_API)
-    parser.add_argument("--node", default=os.environ.get("COMPUTERNAME") or socket.gethostname())
+    parser.add_argument("--node", default=DEFAULT_NODE or NA_NODE)
+    parser.add_argument("--hostname", default=DEFAULT_NODE)
     parser.add_argument("--token", default=os.environ.get("ARK_STORAGE_TOKEN", ""))
     parser.add_argument("--workspace", default="noahsark")
     parser.add_argument("--task", default="")
@@ -562,7 +571,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.skill_name.strip():
             extra["skill_name"] = args.skill_name.strip()
         manifest, payloads = build_manifest(
-            node=args.node, task=args.task, run=args.run,
+            node=args.node, hostname=args.hostname, task=args.task, run=args.run,
             base_commit=args.base_commit, base_version=args.base_version,
             files=[Path(item) for item in args.files], checks=checks,
             log_sample=log_sample, log_sample_note=args.log_sample_note,

@@ -65,6 +65,82 @@ class IdentityTests(unittest.TestCase):
         self.assertIn(result["platform"], {"linux", "windows", "macos"})
         self.assertEqual(result["role"], "node")
 
+    def test_identity_reports_auto_primary_ip_and_addresses(self) -> None:
+        with mock.patch("socket.gethostname", return_value="demo-host"), \
+                mock.patch.object(identity, "_route_probe_ip", return_value="10.11.63.4"), \
+                mock.patch.object(identity, "_collect_ipv4",
+                                  return_value=["10.11.63.4", "10.11.198.71"]):
+            result = identity.resolve()
+
+        self.assertEqual(result["hostname"], "demo-host")
+        self.assertEqual(result["primary_ip"], "10.11.63.4")
+        self.assertEqual(result["ip_addresses"], ["10.11.63.4", "10.11.198.71"])
+        self.assertEqual(result["ip_source"], "udp-route")
+
+    def test_identity_uses_navs_when_hostname_and_ip_are_unavailable(self) -> None:
+        with mock.patch.object(identity, "_observed_hostname",
+                               return_value=(identity.NA_HOSTNAME, "NAVS")), \
+                mock.patch.object(identity, "_route_probe_ip", return_value=""), \
+                mock.patch.object(identity, "_collect_ipv4", return_value=[]):
+            result = identity.resolve()
+
+        self.assertEqual(result["node_id"], identity.NA_NODE_ID)
+        self.assertEqual(result["source"], "NAVS")
+        self.assertEqual(result["hostname"], identity.NA_HOSTNAME)
+        self.assertEqual(result["primary_ip"], identity.NA_PRIMARY_IP)
+        self.assertEqual(result["ip_source"], "NAVS")
+        self.assertEqual(result["ip_addresses"], [])
+
+    def test_transient_navs_identity_is_not_persisted(self) -> None:
+        with mock.patch.object(identity, "_observed_hostname",
+                               return_value=(identity.NA_HOSTNAME, "NAVS")), \
+                mock.patch.object(identity, "_route_probe_ip", return_value=""), \
+                mock.patch.object(identity, "_collect_ipv4", return_value=[]):
+            identity.resolve()
+        self.assertFalse((self.home / "node.json").exists())
+
+        with mock.patch("socket.gethostname", return_value="recovered-host"), \
+                mock.patch.object(identity, "_route_probe_ip", return_value="10.11.63.4"), \
+                mock.patch.object(identity, "_collect_ipv4", return_value=["10.11.63.4"]):
+            result = identity.resolve()
+        self.assertEqual(result["node_id"], "recovered-host")
+
+    def test_navs_node_file_does_not_pin_hostname_derivation(self) -> None:
+        util.atomic_write_json(
+            self.home / "node.json",
+            {
+                "schema": identity.SCHEMA_IDENTITY,
+                "node_id": identity.NA_NODE_ID,
+                "hostname": identity.NA_HOSTNAME,
+            },
+        )
+        with mock.patch("socket.gethostname", return_value="recovered-host"), \
+                mock.patch.object(identity, "_route_probe_ip", return_value="10.11.63.4"), \
+                mock.patch.object(identity, "_collect_ipv4", return_value=["10.11.63.4"]):
+            result = identity.resolve()
+        self.assertEqual(result["node_id"], "recovered-host")
+        self.assertNotEqual(result["source"], "file")
+
+    def test_route_probe_uses_explicit_storage_api(self) -> None:
+        with mock.patch.object(identity, "_route_probe_ip",
+                               return_value="10.11.63.4") as probe, \
+                mock.patch.object(identity, "_collect_ipv4",
+                                  return_value=["10.11.63.4"]):
+            identity.resolve(storage_api="http://10.20.30.40:8090")
+        probe.assert_called_once_with("http://10.20.30.40:8090")
+
+    def test_run_json_mode_accepts_explicit_hostname(self) -> None:
+        args = argparse.Namespace(
+            node_id=None, root=str(self.work), hostname="cli-host", json=True)
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = identity.run(args)
+
+        self.assertEqual(code, util.EXIT_OK)
+        payload = json.loads(buffer.getvalue())
+        self.assertEqual(payload["hostname"], "cli-host")
+        self.assertEqual(payload["hostname_source"], "arg")
+
     def test_node_json_persisted_with_mode_600(self) -> None:
         os.environ["ARK_NODE_ID"] = "persisted-node"
         identity.resolve()
@@ -91,7 +167,7 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(result["root"], str(self.work))
 
     def test_run_json_mode_emits_identity(self) -> None:
-        args = argparse.Namespace(node_id="cli-node", root=str(self.work), json=True)
+        args = argparse.Namespace(node_id="cli-node", root=str(self.work), hostname=None, json=True)
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
             code = identity.run(args)
@@ -102,7 +178,7 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(payload["node_id"], "cli-node")
 
     def test_run_text_mode_prints_three_lines(self) -> None:
-        args = argparse.Namespace(node_id="cli-node", root=None, json=False)
+        args = argparse.Namespace(node_id="cli-node", root=None, hostname=None, json=False)
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
             code = identity.run(args)

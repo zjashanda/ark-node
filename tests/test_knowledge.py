@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from ark_node import _upload_lstest_patch as uploader
 from ark_node import cli, knowledge, runtime
 
 
@@ -109,6 +110,55 @@ class UploaderLocatorTests(unittest.TestCase):
             with self.assertRaises(knowledge.KnowledgeError) as caught:
                 knowledge._find_uploader()
         self.assertEqual(caught.exception.code, "BLOCKED_LSTEST_UPLOADER_INTEGRITY")
+
+
+class VendoredUploaderManifestTests(unittest.TestCase):
+    def test_manifest_records_hostname_and_ip_and_uses_navs_for_empty_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sample = root / "sample.md"
+            sample.write_text("sample", encoding="utf-8")
+            manifest, _ = uploader.build_manifest(
+                node="",
+                hostname="",
+                task="",
+                run="",
+                base_commit="",
+                base_version="",
+                files=[sample],
+                checks={},
+                log_sample=[],
+                log_sample_note="",
+                root=root,
+                source_kind="document",
+            )
+        self.assertEqual(manifest["node"], uploader.NA_NODE)
+        self.assertEqual(manifest["hostname"], uploader.NA_HOSTNAME)
+        self.assertEqual(manifest["declared_ip"], uploader.NA_IP)
+        self.assertEqual(manifest["node_ip"], uploader.NA_NODE_IP)
+
+    def test_manifest_uses_same_real_ip_for_declared_and_node_ip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sample = root / "sample.md"
+            sample.write_text("sample", encoding="utf-8")
+            manifest, _ = uploader.build_manifest(
+                node="bsp",
+                hostname="bsp",
+                task="",
+                run="",
+                base_commit="",
+                base_version="",
+                files=[sample],
+                checks={},
+                log_sample=[],
+                log_sample_note="",
+                root=root,
+                declared_ip="10.11.63.4",
+                source_kind="document",
+            )
+        self.assertEqual(manifest["declared_ip"], "10.11.63.4")
+        self.assertEqual(manifest["node_ip"], "10.11.63.4")
 
 
 class ReceiptTests(unittest.TestCase):
@@ -264,7 +314,12 @@ class UploadFlowTests(unittest.TestCase):
                     mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(receipt), "")), \
                     mock.patch.object(knowledge, "_job_lookup", return_value={"ok": False, "status": "BLOCKED_KB_AUTH"}):
                 result = knowledge.upload(args)
-        self.assertFalse(result["ok"])
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["upload_ok"])
+        self.assertFalse(result["extraction_ok"])
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["upload_state"], "UPLOADED")
+        self.assertEqual(result["blocking_stage"], "extraction_job_read")
         self.assertEqual(result["state"], "PARTIAL")
         self.assertEqual(result["code"], "BLOCKED_KB_AUTH")
         self.assertIn("\u5df2\u4e0a\u4f20", result["message_zh"])
@@ -297,9 +352,27 @@ class UploadFlowTests(unittest.TestCase):
             token_file.parent.mkdir(parents=True)
             token_file.write_text("home-token\n", encoding="utf-8")
             args = cli.build_parser().parse_args(["knowledge", "upload", "--file", "sample.md"])
-            with mock.patch.object(knowledge.Path, "home", return_value=home):
+            with mock.patch.dict(
+                    os.environ,
+                    {"ARK_KNOWLEDGE_TOKEN": "", "ARK_KNOWLEDGE_TOKEN_FILE": ""},
+                    clear=False,
+            ), mock.patch.object(knowledge.Path, "home", return_value=home):
                 token = knowledge._knowledge_token(args)
         self.assertEqual(token, "home-token")
+
+    def test_missing_explicit_token_file_falls_back_to_anonymous(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            args = cli.build_parser().parse_args([
+                "knowledge", "upload", "--file", "sample.md",
+                "--knowledge-token-file", str(Path(tmp) / "missing.token"),
+            ])
+            with mock.patch.dict(
+                    os.environ,
+                    {"ARK_KNOWLEDGE_TOKEN": "", "ARK_KNOWLEDGE_TOKEN_FILE": ""},
+                    clear=False,
+            ):
+                token = knowledge._knowledge_token(args)
+        self.assertEqual(token, "")
 
     def test_dry_run_skips_runtime_capability_and_job(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -319,6 +392,13 @@ class UploadFlowTests(unittest.TestCase):
     def test_upload_queues_job_and_uses_na_defaults(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             args = sample_upload_args(tmp)
+            identity_info = {
+                "node_id": "demo-node",
+                "hostname": "demo-host",
+                "primary_ip": "10.11.63.4",
+                "ip_addresses": ["10.11.63.4", "10.11.198.71"],
+                "ip_source": "udp-route",
+            }
             receipt = {
                 "ok": True,
                 "group_id": "g-1",
@@ -333,6 +413,7 @@ class UploadFlowTests(unittest.TestCase):
                 return 0, json.dumps(receipt), ""
 
             with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge.identity, "resolve", return_value=identity_info), \
                     mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
                     mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
                     mock.patch.object(knowledge.util, "run_cmd", side_effect=fake_run), \
@@ -347,8 +428,44 @@ class UploadFlowTests(unittest.TestCase):
         self.assertIn(knowledge.NA_TASK, cmd)
         self.assertIn(knowledge.NA_RUN, cmd)
         self.assertIn(knowledge.NA_TOPIC, cmd)
-        self.assertIn(knowledge.NA_IP, cmd)
+        self.assertEqual(cmd[cmd.index("--node") + 1], "demo-node")
+        self.assertEqual(cmd[cmd.index("--hostname") + 1], "demo-host")
+        self.assertEqual(cmd[cmd.index("--ip") + 1], "10.11.63.4")
         self.assertEqual(cmd[cmd.index("--source-kind") + 1], "document")
+        self.assertEqual(result["hostname"], "demo-host")
+        self.assertEqual(result["primary_ip"], "10.11.63.4")
+        self.assertEqual(result["ip_source"], "udp-route")
+
+    def test_upload_uses_navs_when_identity_cannot_resolve(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            args = sample_upload_args(tmp)
+            identity_info = {
+                "node_id": "NA-NODE-ID-NOT-PROVIDED",
+                "hostname": "NA-HOSTNAME-NOT-PROVIDED",
+                "primary_ip": "NA-DECLARED-IP-NOT-PROVIDED",
+                "ip_addresses": [],
+                "ip_source": "NAVS",
+            }
+            receipt = {"ok": True, "batch_id": "b-1"}
+            calls = {}
+
+            def fake_run(cmd, timeout=15.0, cwd=None, env=None):
+                calls["cmd"] = cmd
+                return 0, json.dumps(receipt), ""
+
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge.identity, "resolve", return_value=identity_info), \
+                    mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                    mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                    mock.patch.object(knowledge.util, "run_cmd", side_effect=fake_run), \
+                    mock.patch.object(knowledge, "_job_lookup", return_value={"ok": True, "status": "QUEUED"}):
+                result = knowledge.upload(args)
+
+        cmd = calls["cmd"]
+        self.assertEqual(cmd[cmd.index("--node") + 1], "NA-NODE-ID-NOT-PROVIDED")
+        self.assertEqual(cmd[cmd.index("--hostname") + 1], "NA-HOSTNAME-NOT-PROVIDED")
+        self.assertEqual(cmd[cmd.index("--ip") + 1], "NA-DECLARED-IP-NOT-PROVIDED")
+        self.assertEqual(result["ip_source"], "NAVS")
 
     def test_absolute_file_inside_root_is_rewritten_relative(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -422,7 +539,11 @@ class UploadFlowTests(unittest.TestCase):
                     mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(receipt), "")), \
                     mock.patch.object(knowledge, "_job_lookup", return_value={"ok": False, "status": "NO_JOB"}):
                 result = knowledge.upload(args)
-        self.assertFalse(result["ok"])
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["upload_ok"])
+        self.assertFalse(result["extraction_ok"])
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["blocking_stage"], "extraction_job_read")
         self.assertEqual(result["state"], "PARTIAL")
         self.assertEqual(result["code"], "EXTRACTION_JOB_NOT_FOUND")
 
