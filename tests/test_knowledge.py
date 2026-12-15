@@ -486,7 +486,7 @@ class LstestGateTests(unittest.TestCase):
             "ok": True,
             "task_id": task.name,
             "run": run.name,
-            "tool_log_sha256": knowledge._uploader_sha256(run / "tool.log"),
+            "tool_log_sha256": knowledge._raw_sha256(run / "tool.log"),
         }
         payload.update(overrides)
         (run / "gate.json").write_text(json.dumps(payload), encoding="utf-8")
@@ -532,6 +532,15 @@ class LstestGateTests(unittest.TestCase):
                 knowledge.upload(args)
         self.assertEqual(caught.exception.code, "BLOCKED_LSTEST_GATE")
         self.assertIn("gate 未通过", caught.exception.detail)
+
+    def test_crlf_tool_log_is_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            task, run, lstest = self._make_task(Path(tmp))
+            (run / "tool.log").write_bytes(b"line-1\r\nline-2\r\n")
+            self._write_gate(task, run)
+            problems, payload = knowledge._gate_record_problems(task, run)
+            self.assertEqual(problems, [])
+            self.assertEqual(payload["tool_log_sha256"], knowledge._raw_sha256(run / "tool.log"))
 
     def test_tool_log_tamper_is_blocked(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -587,6 +596,7 @@ class LstestGateTests(unittest.TestCase):
                     mock.patch.object(knowledge.util, "run_cmd", side_effect=fake_run), \
                     mock.patch.object(knowledge, "_job_lookup", return_value={"ok": True, "status": "QUEUED"}):
                 result = knowledge.upload(args)
+                gate_sha256 = knowledge._raw_sha256(run / "gate.json")
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["lstest_gate"]["task_id"], "NOAH-1")
@@ -597,6 +607,7 @@ class LstestGateTests(unittest.TestCase):
         checks = json.loads(calls["cmd"][calls["cmd"].index("--checks") + 1])
         self.assertTrue(checks["lstest_gate"]["ok"])
         self.assertEqual(checks["lstest_gate"]["gate_sha256"], result["lstest_gate"]["gate_sha256"])
+        self.assertEqual(result["lstest_gate"]["gate_sha256"], gate_sha256)
         self.assertEqual(calls["cmd"][calls["cmd"].index("--task") + 1], "NOAH-1")
         self.assertEqual(calls["cmd"][calls["cmd"].index("--run") + 1], "202612151200")
 

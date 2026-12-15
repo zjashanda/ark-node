@@ -124,6 +124,15 @@ def _uploader_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
+def _raw_sha256(path: Path) -> str:
+    """按原始字节计算 gate/tool.log 指纹，不能做换行归一化。"""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _bundled_uploader() -> Optional[Path]:
     """返回随 ark-node 包发布的唯一上传器，并校验内容指纹。"""
     path = Path(__file__).resolve().with_name(VENDORED_UPLOADER_FILENAME)
@@ -506,7 +515,7 @@ def _gate_record_problems(task_dir: Path, run_dir: Path) -> tuple[list[str], dic
         codes = ", ".join(str(item.get("code", "?")) for item in payload.get("errors") or [])
         problems.append(f"gate 未通过（{codes or 'unknown'}），不得上传证据")
     expected = str(payload.get("tool_log_sha256") or "").strip()
-    actual = _uploader_sha256(run_dir / "tool.log") if (run_dir / "tool.log").is_file() else ""
+    actual = _raw_sha256(run_dir / "tool.log") if (run_dir / "tool.log").is_file() else ""
     if not expected:
         problems.append("gate.json 缺少 tool_log_sha256")
     elif actual != expected:
@@ -564,7 +573,7 @@ def _preflight_execution_evidence(args: argparse.Namespace, files: list[Path]) -
         "task_id": task_dir.name,
         "run": run_dir.name,
         "gate_file": str(gate_path),
-        "gate_sha256": _uploader_sha256(gate_path) if gate_path.is_file() else "",
+        "gate_sha256": _raw_sha256(gate_path) if gate_path.is_file() else "",
         "gate_task_id": gate_payload.get("task_id"),
         "gate_run": gate_payload.get("run"),
         "blockers": list(gate_problems),
