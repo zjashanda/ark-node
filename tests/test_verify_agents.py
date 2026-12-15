@@ -38,6 +38,17 @@ finish_gate result audit gate.json
 
 
 class VerifyAgentsTests(unittest.TestCase):
+    def test_default_workspaces_cover_all_noahsark_instruction_scopes(self) -> None:
+        self.assertEqual(
+            (
+                "66f56c0f-69cd-43ef-b7c6-c582889dd600",
+                "05d2ea55-8a23-4395-9723-82ed5715cc8e",
+                "39823102-50e8-4209-9ee4-494ac5e8d215",
+                "269e1904-c613-45bf-ba6b-0ea20ce16c59",
+            ),
+            verify_agents.DEFAULT_WORKSPACES,
+        )
+
     def test_markerless_noahsark_agent_is_unmanaged_failure(self) -> None:
         result = verify_agents.audit_agent(
             {"name": "mika", "instructions": "NoahsArk index.md role"},

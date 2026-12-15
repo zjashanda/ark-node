@@ -20,6 +20,12 @@ from ark_node.agent_sync import render_description  # noqa: E402
 
 DEFAULT_INDEX = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json"
 DEFAULT_SERVER = "https://lsagents.listenai.com"
+DEFAULT_WORKSPACES = (
+    "66f56c0f-69cd-43ef-b7c6-c582889dd600",  # NoahsArk
+    "05d2ea55-8a23-4395-9723-82ed5715cc8e",  # Halley
+    "39823102-50e8-4209-9ee4-494ac5e8d215",  # 聆思测试
+    "269e1904-c613-45bf-ba6b-0ea20ce16c59",  # Stella
+)
 
 
 def http_json(url: str) -> dict[str, Any]:
@@ -189,8 +195,7 @@ def main(argv: list[str] | None = None) -> int:
         spec = manifest["layers"][name]
         expected[name] = digest(http_bytes(f"{base}/{spec['uri']}").decode("utf-8").strip())
 
-    workspaces = args.workspace_id or ["66f56c0f-69cd-43ef-b7c6-c582889dd600",
-                                        "05d2ea55-8a23-4395-9723-82ed5715cc8e"]
+    workspaces = args.workspace_id or list(DEFAULT_WORKSPACES)
     failures = []
     checked = 0
     unmanaged = 0
