@@ -496,6 +496,24 @@ class PlatformSyncTest(unittest.TestCase):
         self.assertFalse(update.called)
         self.assertIn("2.9.0", self.state["instructions"])
 
+    def test_check_already_current_reports_changed_false(self) -> None:
+        with mock.patch.dict(os.environ, {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"}, clear=False):
+            with mock.patch.object(agent_sync, "multica_get", self.fake_get):
+                with mock.patch.object(agent_sync, "multica_update", self.fake_update):
+                    self.assertEqual(agent_sync.sync_platform(self.args(apply=True)), 0)
+
+            output = io.StringIO()
+            with mock.patch.object(agent_sync, "multica_get", self.fake_get):
+                with mock.patch.object(agent_sync, "multica_update", self.fake_update):
+                    with contextlib.redirect_stdout(output):
+                        code = agent_sync.sync_platform(self.args(apply=False))
+
+        payload = json.loads(output.getvalue())
+        self.assertEqual(code, 0)
+        self.assertTrue(payload["skip"])
+        self.assertEqual(payload["mode"], "check")
+        self.assertIs(payload["changed"], False)
+
     def test_apply_preserves_tier1(self) -> None:
         with mock.patch.dict(os.environ, {"ARK_WORKSPACE_ID": "ws", "ARK_AGENT_ID": "ag"}, clear=False):
             with mock.patch.object(agent_sync, "multica_get", self.fake_get):

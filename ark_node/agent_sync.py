@@ -1335,14 +1335,25 @@ def sync_platform(args: argparse.Namespace) -> int:
             util.emit(
                 {
                     "ok": True,
+                    "mode": "apply",
                     "skip": True,
+                    "changed": False,
                     "reason": "already up to date",
                     "receipt_path": str(path),
                     **receipt,
                 }
             )
         else:
-            util.emit({"ok": True, "skip": True, "reason": "already up to date", "receipt": receipt})
+            util.emit(
+                {
+                    "ok": True,
+                    "mode": "check",
+                    "skip": True,
+                    "changed": False,
+                    "reason": "already up to date",
+                    "receipt": receipt,
+                }
+            )
         return util.EXIT_OK
 
     if not args.apply:
