@@ -4,13 +4,13 @@
   "version": "1.8.8",
   "channel": "immutable",
   "source_version": "1.8.8",
-  "published_at": "2026-12-15 17:05:07",
+  "published_at": "2026-12-15 17:07:45",
   "template_schema": "ark.agent-template.v1",
   "git": {
     "repo": "zjashanda/ark-node",
-    "commit": "2be38709e3b023443d15659a00c1e17f88f0adb5",
+    "commit": "8880511858b0d58b541471db37531b60eb8730b9",
     "path": "templates/agents",
-    "dirty": true,
+    "dirty": false,
     "tracked": true
   },
   "oss": {
