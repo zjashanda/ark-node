@@ -40,6 +40,8 @@ NA_RUN = "NA-RUN-ID-NOT-APPLICABLE"
 NA_TOPIC = "general"
 NA_IP = "NA-DECLARED-IP-NOT-PROVIDED"
 NA_SOURCE_KIND = "execution-evidence"
+LSTEST_SOURCE_KIND = "execution-evidence"
+LSTEST_STAMP_RE = re.compile(r"^\d{12}(?:-\d{2})?$")
 TOPIC_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+){0,11}$")
 SUBJECT_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 JOB_WAIT_SECONDS_DEFAULT = 30.0
@@ -341,10 +343,10 @@ def _parse_upload_output(stdout: str, stderr: str) -> dict[str, Any]:
     raise KnowledgeError("UPLOAD_RECEIPT_INVALID", util.redact(text)[:1000], "upload")
 
 
-def _relative_upload_paths(root: Path, files: list[str]) -> list[str]:
-    """把文件路径统一为相对 root 的 POSIX 路径；拒绝 root 外文件。"""
+def _resolve_upload_paths(root: Path, files: list[str]) -> list[Path]:
+    """把文件路径解析为绝对路径；拒绝 root 外文件。"""
     base = root.expanduser().resolve()
-    relative: list[str] = []
+    resolved_paths: list[Path] = []
     for item in files:
         path = Path(item).expanduser()
         if not path.is_absolute():
@@ -361,13 +363,274 @@ def _relative_upload_paths(root: Path, files: list[str]) -> list[str]:
             ) from exc
         if not rel.parts:
             raise KnowledgeError("UPLOAD_FILE_INVALID", f"--file 不能指向 --root 本身：{item}", "preflight")
-        relative.append(rel.as_posix())
-    return relative
+        if not resolved.is_file():
+            raise KnowledgeError("UPLOAD_FILE_INVALID", f"--file 不存在或不是文件：{item}", "preflight")
+        resolved_paths.append(resolved)
+    return resolved_paths
+
+
+def _relative_upload_paths(root: Path, files: list[str]) -> list[str]:
+    """把文件路径统一为相对 root 的 POSIX 路径；拒绝 root 外文件。"""
+    base = root.expanduser().resolve()
+    return [path.relative_to(base).as_posix() for path in _resolve_upload_paths(root, files)]
+
+
+def _effective_source_kind(args: argparse.Namespace) -> str:
+    return str(getattr(args, "source_kind", None) or NA_SOURCE_KIND).strip().lower()
+
+
+def _is_within(path: Path, base: Path) -> bool:
+    try:
+        path.resolve().relative_to(base.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _resolve_evidence_run(args: argparse.Namespace) -> tuple[Path, Path]:
+    task_raw = str(getattr(args, "task_dir", "") or "").strip()
+    if not task_raw:
+        raise KnowledgeError(
+            "BLOCKED_LSTEST_GATE",
+            "execution-evidence 必须提供 --task-dir；不能用无任务目录的文件直接上传证据",
+            "lstest_gate",
+        )
+    task_dir = Path(task_raw).expanduser().resolve()
+    if not task_dir.is_dir():
+        raise KnowledgeError("BLOCKED_LSTEST_GATE", f"lstest 任务目录不存在：{task_dir}", "lstest_gate")
+    result_root = task_dir / "result"
+    if not result_root.is_dir():
+        raise KnowledgeError("BLOCKED_LSTEST_GATE", f"任务目录没有 result/：{task_dir}", "lstest_gate")
+    run_raw = str(getattr(args, "run_dir", "") or "").strip()
+    if run_raw:
+        candidate = Path(run_raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = result_root / candidate
+        run_dir = candidate.resolve()
+    else:
+        runs = [
+            item.resolve()
+            for item in result_root.iterdir()
+            if item.is_dir() and LSTEST_STAMP_RE.fullmatch(item.name)
+        ]
+        if not runs:
+            raise KnowledgeError("BLOCKED_LSTEST_GATE", f"任务目录没有标准运行目录：{result_root}", "lstest_gate")
+        run_dir = sorted(runs, key=lambda item: item.name)[-1]
+    if run_dir.parent.resolve() != result_root.resolve() or not run_dir.is_dir():
+        raise KnowledgeError("BLOCKED_LSTEST_GATE", f"--run-dir 必须是 {result_root} 下的运行目录：{run_dir}", "lstest_gate")
+    task_arg = str(getattr(args, "task", "") or "").strip()
+    if task_arg and task_arg != task_dir.name:
+        raise KnowledgeError("BLOCKED_LSTEST_GATE", f"--task={task_arg} 与任务目录名 {task_dir.name} 不一致", "lstest_gate")
+    run_arg = str(getattr(args, "run", "") or "").strip()
+    if run_arg and run_arg != run_dir.name:
+        raise KnowledgeError("BLOCKED_LSTEST_GATE", f"--run={run_arg} 与运行目录名 {run_dir.name} 不一致", "lstest_gate")
+    if not task_arg:
+        args.task = task_dir.name
+    if not run_arg:
+        args.run = run_dir.name
+    return task_dir, run_dir
+
+
+def _find_lstest_root(args: argparse.Namespace, task_dir: Path | None = None) -> Path:
+    explicit = str(getattr(args, "lstest_root", "") or "").strip()
+    candidates: list[Path] = []
+    if explicit:
+        candidates.append(Path(explicit))
+    env_root = str(os.environ.get("LSTEST_ROOT") or "").strip()
+    if env_root:
+        candidates.append(Path(env_root))
+    bases: list[Path] = [Path(__file__).resolve().parents[2], Path.cwd(), Path.home()]
+    if task_dir is not None:
+        bases.insert(0, task_dir)
+        bases.extend(task_dir.parents)
+    for base in bases:
+        candidates.extend((
+            base / "repos" / "lstest",
+            base / "lstest",
+            base / ".codex" / "skills" / "lstest",
+            base / ".config" / "opencode" / "skills" / "lstest",
+        ))
+    seen: set[str] = set()
+    for candidate in candidates:
+        try:
+            root = candidate.expanduser().resolve()
+        except OSError:
+            continue
+        key = str(root).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        if (root / "scripts" / "finish_gate.py").is_file() and (root / "scripts" / "verify_evidence.py").is_file():
+            return root
+    raise KnowledgeError(
+        "BLOCKED_LSTEST_GATE",
+        "找不到 lstest 仓库；请设置 LSTEST_ROOT 或传 --lstest-root <lstest 根目录>",
+        "lstest_gate",
+    )
+
+
+def _run_lstest_json(script: Path, argv: list[str], root: Path, timeout: float) -> tuple[int, dict[str, Any]]:
+    env = dict(os.environ)
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    rc, stdout, stderr = util.run_cmd(
+        [sys.executable, str(script), *argv],
+        timeout=timeout,
+        cwd=str(root),
+        env=env,
+    )
+    if rc in (124, 126, 127):
+        raise KnowledgeError("BLOCKED_LSTEST_GATE", util.redact((stderr or stdout).strip())[:1200], "lstest_gate")
+    try:
+        payload = _parse_upload_output(stdout, stderr)
+    except KnowledgeError as exc:
+        raise KnowledgeError(
+            "BLOCKED_LSTEST_GATE",
+            f"lstest 命令未返回 JSON：{script.name}: {util.redact((stderr or stdout).strip())[:1200]}",
+            "lstest_gate",
+            {"script": str(script), "exit_code": rc},
+        ) from exc
+    return rc, payload
+
+
+def _gate_record_problems(task_dir: Path, run_dir: Path) -> tuple[list[str], dict[str, Any]]:
+    path = run_dir / "gate.json"
+    if not path.is_file():
+        return ["缺少 gate.json：上传前必须运行 finish_gate --write"], {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ["gate.json 不是合法 JSON"], {}
+    problems: list[str] = []
+    if not payload.get("ok"):
+        codes = ", ".join(str(item.get("code", "?")) for item in payload.get("errors") or [])
+        problems.append(f"gate 未通过（{codes or 'unknown'}），不得上传证据")
+    expected = str(payload.get("tool_log_sha256") or "").strip()
+    actual = _uploader_sha256(run_dir / "tool.log") if (run_dir / "tool.log").is_file() else ""
+    if not expected:
+        problems.append("gate.json 缺少 tool_log_sha256")
+    elif actual != expected:
+        problems.append("tool.log 在门禁通过后被修改，必须重跑 finish_gate --write")
+    if str(payload.get("task_id") or "") != task_dir.name:
+        problems.append(f"gate.task_id={payload.get('task_id')!r} 与任务目录名不一致")
+    if str(payload.get("run") or "") != run_dir.name:
+        problems.append(f"gate.run={payload.get('run')!r} 与运行目录名不一致")
+    return problems, payload
+
+
+def _merge_lstest_checks(raw: str, gate: Optional[dict[str, Any]]) -> str:
+    if gate is None:
+        return raw
+    try:
+        checks = json.loads(raw) if str(raw).strip() else {}
+    except ValueError:
+        checks = {"client_checks_raw": util.redact(str(raw))[:2000]}
+    if not isinstance(checks, dict):
+        checks = {"client_checks": checks}
+    checks["lstest_gate"] = {
+        "ok": gate.get("ok"),
+        "task_id": gate.get("task_id"),
+        "run": gate.get("run"),
+        "gate_sha256": gate.get("gate_sha256"),
+        "finish_gate_ok": (gate.get("finish_gate") or {}).get("ok"),
+        "result_audit_ok": (gate.get("result_audit") or {}).get("ok"),
+        "verify_evidence_ok": (gate.get("verify_evidence") or {}).get("ok"),
+    }
+    return json.dumps(checks, ensure_ascii=False, sort_keys=True)
+
+
+def _preflight_execution_evidence(args: argparse.Namespace, files: list[Path]) -> Optional[dict[str, Any]]:
+    """执行证据上传前强制跑 lstest 三层门禁，失败不发起网络上传。"""
+    if _effective_source_kind(args) != LSTEST_SOURCE_KIND:
+        return None
+    task_dir, run_dir = _resolve_evidence_run(args)
+    if not files:
+        raise KnowledgeError("BLOCKED_LSTEST_GATE", "execution-evidence 至少需要一个运行产物 --file", "lstest_gate")
+    for path in files:
+        if not _is_within(path, run_dir):
+            raise KnowledgeError(
+                "BLOCKED_LSTEST_GATE",
+                f"execution-evidence 文件必须位于本次运行目录 {run_dir}：{path}",
+                "lstest_gate",
+            )
+    gate_path = (run_dir / "gate.json").resolve()
+    if gate_path not in [path.resolve() for path in files]:
+        files.append(gate_path)
+    gate_problems, gate_payload = _gate_record_problems(task_dir, run_dir)
+    report: dict[str, Any] = {
+        "ok": False,
+        "task_dir": str(task_dir),
+        "run_dir": str(run_dir),
+        "task_id": task_dir.name,
+        "run": run_dir.name,
+        "gate_file": str(gate_path),
+        "gate_sha256": _uploader_sha256(gate_path) if gate_path.is_file() else "",
+        "gate_task_id": gate_payload.get("task_id"),
+        "gate_run": gate_payload.get("run"),
+        "blockers": list(gate_problems),
+    }
+    if gate_problems:
+        raise KnowledgeError("BLOCKED_LSTEST_GATE", "; ".join(gate_problems), "lstest_gate", report)
+    lstest_root = _find_lstest_root(args, task_dir)
+    timeout = max(30.0, float(getattr(args, "timeout", 20.0) * 6))
+    report["lstest_root"] = str(lstest_root)
+
+    finish_rc, finish_payload = _run_lstest_json(
+        lstest_root / "scripts" / "finish_gate.py",
+        ["--task-dir", str(task_dir), "--run", run_dir.name, "--repo-root", str(lstest_root.parent), "--json"],
+        lstest_root,
+        timeout,
+    )
+    report["finish_gate"] = {
+        "ok": bool(finish_payload.get("ok")),
+        "exit_code": finish_rc,
+        "errors": finish_payload.get("errors") or [],
+        "warnings": finish_payload.get("warnings") or [],
+    }
+    if not finish_payload.get("ok"):
+        report["blockers"].append("finish_gate 未通过")
+
+    audit_rc, audit_payload = _run_lstest_json(
+        lstest_root / "scripts" / "lstest.py",
+        ["result", "audit", "--run-dir", str(run_dir), "--json"],
+        lstest_root,
+        timeout,
+    )
+    report["result_audit"] = {
+        "ok": bool(audit_payload.get("root_ok")),
+        "exit_code": audit_rc,
+        "violations": audit_payload.get("violations") or [],
+    }
+    if not audit_payload.get("root_ok"):
+        report["blockers"].append("result audit 未通过")
+
+    verify_rc, verify_payload = _run_lstest_json(
+        lstest_root / "scripts" / "verify_evidence.py",
+        ["--run-dir", str(run_dir), "--task-dir", str(task_dir), "--json"],
+        lstest_root,
+        timeout,
+    )
+    report["verify_evidence"] = {
+        "ok": bool(verify_payload.get("ok")),
+        "exit_code": verify_rc,
+        "problems": verify_payload.get("problems") or [],
+    }
+    if not verify_payload.get("ok"):
+        report["blockers"].append("verify_evidence 未通过")
+
+    report["ok"] = not report["blockers"]
+    if not report["ok"]:
+        raise KnowledgeError("BLOCKED_LSTEST_GATE", "; ".join(report["blockers"]), "lstest_gate", report)
+    return report
 
 
 def upload(args: argparse.Namespace) -> dict[str, Any]:
     """执行一次 batch/seal 上传，并回读 job；返回机器可读回执。"""
     topic, subject_key = _validate_upload_identity(args)
+    root = Path(getattr(args, "root", ".")).expanduser().resolve()
+    file_paths = _resolve_upload_paths(root, list(getattr(args, "files", None) or []))
+    lstest_gate = _preflight_execution_evidence(args, file_paths)
+    files = [path.relative_to(root).as_posix() for path in file_paths]
     uploader = _find_uploader()
     node = str(getattr(args, "node", None) or "").strip() or identity.resolve()["node_id"]
     storage_api = str(getattr(args, "api", None) or DEFAULT_STORAGE_API).rstrip("/")
@@ -378,9 +641,8 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     capability_receipt = None
     if not dry_run and not getattr(args, "skip_capability_check", False):
         capability_receipt = capability(storage_api, knowledge_api, float(getattr(args, "timeout", 20.0)))
-    root = Path(getattr(args, "root", ".")).expanduser().resolve()
-    files = _relative_upload_paths(root, list(getattr(args, "files", None) or []))
     out_path = Path(args.out).expanduser() if getattr(args, "out", None) else None
+    checks = _merge_lstest_checks(getattr(args, "checks", "{}") or "{}", lstest_gate)
     uploader_out: Path | None = None
     cmd = [sys.executable, str(uploader)]
     mappings = [
@@ -391,7 +653,7 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         ("--session-id", getattr(args, "session_id", "") or ""), ("--actor-type", getattr(args, "actor_type", "") or ""),
         ("--ip", getattr(args, "ip", None) or NA_IP), ("--source-kind", getattr(args, "source_kind", None) or NA_SOURCE_KIND),
         ("--base-commit", getattr(args, "base_commit", "") or ""), ("--base-version", getattr(args, "base_version", "") or ""),
-        ("--checks", getattr(args, "checks", "{}") or "{}"), ("--log-sample", getattr(args, "log_sample", "") or ""),
+        ("--checks", checks), ("--log-sample", getattr(args, "log_sample", "") or ""),
         ("--log-sample-note", getattr(args, "log_sample_note", "") or ""), ("--source-ref", getattr(args, "source_ref", "") or ""),
         ("--skill-name", getattr(args, "skill_name", "") or ""), ("--root", str(root)),
     ]
@@ -428,6 +690,7 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         "uploader": str(uploader),
         "runtime": runtime_receipt,
         "capability": capability_receipt,
+        "lstest_gate": lstest_gate,
         **{key: receipt.get(key) for key in ("group_id", "group_key", "workspace", "task_id", "topic", "node_scope", "batch_id", "trace_id", "snapshot_id", "snapshot_sha256", "file_count", "total_bytes", "changes", "blobs", "manifest")},
     }
     if dry_run:

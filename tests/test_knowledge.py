@@ -16,11 +16,20 @@ def upload_args(*extra: str):
     args = ["knowledge", "upload", *extra]
     has_token = any(item == "--knowledge-token" or item.startswith("--knowledge-token=") for item in extra)
     has_token_file = any(item == "--knowledge-token-file" or item.startswith("--knowledge-token-file=") for item in extra)
+    has_source_kind = any(item == "--source-kind" or item.startswith("--source-kind=") for item in extra)
     if "--dry-run" not in extra and not has_token and not has_token_file:
         args.extend(["--knowledge-token", "test-knowledge-token"])
     if "--job-wait-seconds" not in extra and not any(item.startswith("--job-wait-seconds=") for item in extra):
         args.extend(["--job-wait-seconds", "0"])
+    if not has_source_kind:
+        args.extend(["--source-kind", "document"])
     return cli.build_parser().parse_args(args)
+
+
+def sample_upload_args(tmp: str, *extra: str):
+    sample = Path(tmp) / "sample.md"
+    sample.write_text("sample", encoding="utf-8")
+    return upload_args("--root", tmp, "--file", str(sample), *extra)
 
 
 class CapabilityTests(unittest.TestCase):
@@ -231,32 +240,30 @@ class UploadPreflightTests(unittest.TestCase):
 
 class UploadFlowTests(unittest.TestCase):
     def test_missing_knowledge_token_does_not_block_upload(self) -> None:
-        args = cli.build_parser().parse_args([
-            "knowledge", "upload", "--file", "sample.md", "--job-wait-seconds", "0",
-        ])
-        receipt = {"ok": True, "batch_id": "b-1"}
-        with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
-                mock.patch.object(knowledge, "_knowledge_token", return_value=""), \
-                mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
-                mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
-                mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(receipt), "")), \
-                mock.patch.object(knowledge, "_job_lookup", return_value={"ok": True, "status": "QUEUED"}):
-            result = knowledge.upload(args)
+        with tempfile.TemporaryDirectory() as tmp:
+            args = sample_upload_args(tmp, "--knowledge-token", "")
+            receipt = {"ok": True, "batch_id": "b-1"}
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge, "_knowledge_token", return_value=""), \
+                    mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                    mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                    mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(receipt), "")), \
+                    mock.patch.object(knowledge, "_job_lookup", return_value={"ok": True, "status": "QUEUED"}):
+                result = knowledge.upload(args)
         self.assertTrue(result["ok"])
         self.assertEqual(result["knowledge_auth"]["mode"], "anonymous")
 
     def test_missing_token_job_auth_failure_is_partial_after_upload(self) -> None:
-        args = cli.build_parser().parse_args([
-            "knowledge", "upload", "--file", "sample.md", "--job-wait-seconds", "0",
-        ])
-        receipt = {"ok": True, "batch_id": "b-1"}
-        with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
-                mock.patch.object(knowledge, "_knowledge_token", return_value=""), \
-                mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
-                mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
-                mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(receipt), "")), \
-                mock.patch.object(knowledge, "_job_lookup", return_value={"ok": False, "status": "BLOCKED_KB_AUTH"}):
-            result = knowledge.upload(args)
+        with tempfile.TemporaryDirectory() as tmp:
+            args = sample_upload_args(tmp, "--knowledge-token", "")
+            receipt = {"ok": True, "batch_id": "b-1"}
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge, "_knowledge_token", return_value=""), \
+                    mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                    mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                    mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(receipt), "")), \
+                    mock.patch.object(knowledge, "_job_lookup", return_value={"ok": False, "status": "BLOCKED_KB_AUTH"}):
+                result = knowledge.upload(args)
         self.assertFalse(result["ok"])
         self.assertEqual(result["state"], "PARTIAL")
         self.assertEqual(result["code"], "BLOCKED_KB_AUTH")
@@ -266,21 +273,18 @@ class UploadFlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             token_file = Path(tmp) / "token"
             token_file.write_text("file-token\n", encoding="utf-8")
-            args = upload_args("--file", "sample.md", "--knowledge-token-file", str(token_file))
+            args = sample_upload_args(tmp, "--knowledge-token-file", str(token_file))
             receipt = {"ok": True, "batch_id": "b-1"}
             seen = {}
 
-            def fake_run(cmd, timeout=15.0, cwd=None, env=None):
-                return 0, json.dumps(receipt), ""
-
-            def fake_job(api, batch_id, timeout=15.0, token=""):
+            def fake_job(api, batch_id, timeout=15.0, token="", **kwargs):
                 seen["token"] = token
                 return {"ok": True, "status": "QUEUED"}
 
             with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
                     mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
                     mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
-                    mock.patch.object(knowledge.util, "run_cmd", side_effect=fake_run), \
+                    mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(receipt), "")), \
                     mock.patch.object(knowledge, "_job_lookup", side_effect=fake_job):
                 result = knowledge.upload(args)
         self.assertTrue(result["ok"])
@@ -310,28 +314,30 @@ class UploadFlowTests(unittest.TestCase):
                 result = knowledge.upload(args)
         self.assertEqual(result["state"], "DRY_RUN")
         self.assertEqual(result["manifest_preview"], manifest)
+        self.assertIsNone(result["lstest_gate"])
 
     def test_upload_queues_job_and_uses_na_defaults(self) -> None:
-        receipt = {
-            "ok": True,
-            "group_id": "g-1",
-            "batch_id": "b-1",
-            "snapshot_id": "s-1",
-            "file_count": 1,
-        }
-        args = upload_args("--file", "sample.md")
-        calls = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            args = sample_upload_args(tmp)
+            receipt = {
+                "ok": True,
+                "group_id": "g-1",
+                "batch_id": "b-1",
+                "snapshot_id": "s-1",
+                "file_count": 1,
+            }
+            calls = {}
 
-        def fake_run(cmd, timeout=15.0, cwd=None, env=None):
-            calls["cmd"] = cmd
-            return 0, json.dumps(receipt), ""
+            def fake_run(cmd, timeout=15.0, cwd=None, env=None):
+                calls["cmd"] = cmd
+                return 0, json.dumps(receipt), ""
 
-        with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
-                mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
-                mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
-                mock.patch.object(knowledge.util, "run_cmd", side_effect=fake_run), \
-                mock.patch.object(knowledge, "_job_lookup", return_value={"ok": True, "status": "EXTRACTION_QUEUED"}):
-            result = knowledge.upload(args)
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                    mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                    mock.patch.object(knowledge.util, "run_cmd", side_effect=fake_run), \
+                    mock.patch.object(knowledge, "_job_lookup", return_value={"ok": True, "status": "EXTRACTION_QUEUED"}):
+                result = knowledge.upload(args)
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["state"], "QUEUED")
@@ -342,7 +348,7 @@ class UploadFlowTests(unittest.TestCase):
         self.assertIn(knowledge.NA_RUN, cmd)
         self.assertIn(knowledge.NA_TOPIC, cmd)
         self.assertIn(knowledge.NA_IP, cmd)
-        self.assertIn(knowledge.NA_SOURCE_KIND, cmd)
+        self.assertEqual(cmd[cmd.index("--source-kind") + 1], "document")
 
     def test_absolute_file_inside_root_is_rewritten_relative(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -385,34 +391,37 @@ class UploadFlowTests(unittest.TestCase):
         self.assertEqual(caught.exception.stage, "preflight")
 
     def test_upload_without_batch_id_fails(self) -> None:
-        args = upload_args("--file", "sample.md")
-        with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
-                mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
-                mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
-                mock.patch.object(knowledge.util, "run_cmd", return_value=(0, '{"ok": true}', "")):
-            with self.assertRaises(knowledge.KnowledgeError) as caught:
-                knowledge.upload(args)
+        with tempfile.TemporaryDirectory() as tmp:
+            args = sample_upload_args(tmp)
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                    mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                    mock.patch.object(knowledge.util, "run_cmd", return_value=(0, '{"ok": true}', "")):
+                with self.assertRaises(knowledge.KnowledgeError) as caught:
+                    knowledge.upload(args)
         self.assertEqual(caught.exception.code, "UPLOAD_RECEIPT_INCOMPLETE")
 
     def test_upload_failure_is_reported(self) -> None:
-        args = upload_args("--file", "sample.md")
-        with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
-                mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
-                mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
-                mock.patch.object(knowledge.util, "run_cmd", return_value=(1, "", "拒绝上传")):
-            with self.assertRaises(knowledge.KnowledgeError) as caught:
-                knowledge.upload(args)
+        with tempfile.TemporaryDirectory() as tmp:
+            args = sample_upload_args(tmp)
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                    mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                    mock.patch.object(knowledge.util, "run_cmd", return_value=(1, "", "拒绝上传")):
+                with self.assertRaises(knowledge.KnowledgeError) as caught:
+                    knowledge.upload(args)
         self.assertEqual(caught.exception.code, "UPLOAD_FAILED")
 
     def test_missing_job_marks_partial(self) -> None:
-        receipt = {"ok": True, "batch_id": "b-1"}
-        args = upload_args("--file", "sample.md")
-        with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
-                mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
-                mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
-                mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(receipt), "")), \
-                mock.patch.object(knowledge, "_job_lookup", return_value={"ok": False, "status": "NO_JOB"}):
-            result = knowledge.upload(args)
+        with tempfile.TemporaryDirectory() as tmp:
+            args = sample_upload_args(tmp)
+            receipt = {"ok": True, "batch_id": "b-1"}
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                    mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                    mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(receipt), "")), \
+                    mock.patch.object(knowledge, "_job_lookup", return_value={"ok": False, "status": "NO_JOB"}):
+                result = knowledge.upload(args)
         self.assertFalse(result["ok"])
         self.assertEqual(result["state"], "PARTIAL")
         self.assertEqual(result["code"], "EXTRACTION_JOB_NOT_FOUND")
@@ -440,12 +449,13 @@ class UploadFlowTests(unittest.TestCase):
             self.assertIn("job_wait_elapsed_ms", data)
 
     def test_runtime_blocker_is_not_swallowed(self) -> None:
-        args = upload_args("--file", "sample.md")
-        blocker = runtime.ArkRuntimeError("BLOCKED_RUNTIME_UNAVAILABLE", "无运行时", "check")
-        with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
-                mock.patch.object(knowledge.runtime, "require", side_effect=blocker):
-            with self.assertRaises(knowledge.KnowledgeError) as caught:
-                knowledge.upload(args)
+        with tempfile.TemporaryDirectory() as tmp:
+            args = sample_upload_args(tmp)
+            blocker = runtime.ArkRuntimeError("BLOCKED_RUNTIME_UNAVAILABLE", "无运行时", "check")
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge.runtime, "require", side_effect=blocker):
+                with self.assertRaises(knowledge.KnowledgeError) as caught:
+                    knowledge.upload(args)
         self.assertEqual(caught.exception.code, "BLOCKED_RUNTIME_UNAVAILABLE")
         self.assertEqual(caught.exception.stage, "runtime")
 
@@ -456,6 +466,147 @@ class UploadFlowTests(unittest.TestCase):
             code = knowledge.run(args)
         self.assertEqual(code, knowledge.util.EXIT_USAGE)
         self.assertEqual(emit.call_args.args[0]["code"], "KNOWLEDGE_COMMAND_UNKNOWN")
+
+
+class LstestGateTests(unittest.TestCase):
+    def _make_task(self, root: Path) -> tuple[Path, Path, Path]:
+        task = root / "NOAH-1"
+        run = task / "result" / "202612151200"
+        run.mkdir(parents=True)
+        (run / "tool.log").write_text("2026-12-15 12:00:00,000 INFO TASK start\n", encoding="utf-8")
+        lstest = root / "lstest"
+        (lstest / "scripts").mkdir(parents=True)
+        (lstest / "scripts" / "finish_gate.py").write_text("", encoding="utf-8")
+        (lstest / "scripts" / "verify_evidence.py").write_text("", encoding="utf-8")
+        return task, run, lstest
+
+    def _write_gate(self, task: Path, run: Path, **overrides) -> None:
+        payload = {
+            "schema": "lstest.gate.v1",
+            "ok": True,
+            "task_id": task.name,
+            "run": run.name,
+            "tool_log_sha256": knowledge._uploader_sha256(run / "tool.log"),
+        }
+        payload.update(overrides)
+        (run / "gate.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def _args(self, task: Path, run: Path, lstest: Path, *extra: str):
+        return upload_args(
+            "--source-kind", "execution-evidence",
+            "--root", str(task),
+            "--file", str(run / "tool.log"),
+            "--task-dir", str(task),
+            "--run-dir", str(run),
+            "--lstest-root", str(lstest),
+            *extra,
+        )
+
+    def test_execution_evidence_requires_task_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "tool.log"
+            sample.write_text("log", encoding="utf-8")
+            args = upload_args("--source-kind", "execution-evidence", "--root", tmp, "--file", str(sample))
+            with mock.patch.object(knowledge, "_find_uploader", side_effect=AssertionError("uploader called")):
+                with self.assertRaises(knowledge.KnowledgeError) as caught:
+                    knowledge.upload(args)
+        self.assertEqual(caught.exception.code, "BLOCKED_LSTEST_GATE")
+        self.assertIn("--task-dir", caught.exception.detail)
+
+    def test_missing_gate_is_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            task, run, lstest = self._make_task(Path(tmp))
+            args = self._args(task, run, lstest)
+            with mock.patch.object(knowledge, "_find_uploader", side_effect=AssertionError("uploader called")):
+                with self.assertRaises(knowledge.KnowledgeError) as caught:
+                    knowledge.upload(args)
+        self.assertEqual(caught.exception.code, "BLOCKED_LSTEST_GATE")
+        self.assertIn("gate.json", caught.exception.detail)
+
+    def test_failed_gate_is_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            task, run, lstest = self._make_task(Path(tmp))
+            self._write_gate(task, run, ok=False, errors=[{"code": "MISSING_CASES"}])
+            args = self._args(task, run, lstest)
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge.upload(args)
+        self.assertEqual(caught.exception.code, "BLOCKED_LSTEST_GATE")
+        self.assertIn("gate 未通过", caught.exception.detail)
+
+    def test_tool_log_tamper_is_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            task, run, lstest = self._make_task(Path(tmp))
+            self._write_gate(task, run)
+            with (run / "tool.log").open("a", encoding="utf-8") as handle:
+                handle.write("tampered\n")
+            args = self._args(task, run, lstest)
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge.upload(args)
+        self.assertEqual(caught.exception.code, "BLOCKED_LSTEST_GATE")
+        self.assertIn("tool.log", caught.exception.detail)
+
+    def test_lstest_script_failure_is_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            task, run, lstest = self._make_task(Path(tmp))
+            self._write_gate(task, run)
+            args = self._args(task, run, lstest)
+            with mock.patch.object(
+                knowledge,
+                "_run_lstest_json",
+                side_effect=[
+                    (2, {"ok": False, "errors": [{"code": "TASK_END"}]}),
+                    (0, {"root_ok": True, "violations": []}),
+                    (0, {"ok": True, "problems": []}),
+                ],
+            ), mock.patch.object(knowledge, "_find_uploader", side_effect=AssertionError("uploader called")):
+                with self.assertRaises(knowledge.KnowledgeError) as caught:
+                    knowledge.upload(args)
+        self.assertEqual(caught.exception.code, "BLOCKED_LSTEST_GATE")
+        self.assertIn("finish_gate", caught.exception.detail)
+
+    def test_valid_gate_is_added_to_files_and_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            task, run, lstest = self._make_task(Path(tmp))
+            self._write_gate(task, run)
+            args = self._args(task, run, lstest)
+            receipt = {"ok": True, "batch_id": "b-1"}
+            calls = {}
+
+            def fake_run(cmd, timeout=15.0, cwd=None, env=None):
+                calls["cmd"] = cmd
+                return 0, json.dumps(receipt), ""
+
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                    mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                    mock.patch.object(knowledge, "_run_lstest_json", side_effect=[
+                        (0, {"ok": True, "errors": [], "warnings": []}),
+                        (0, {"root_ok": True, "violations": []}),
+                        (0, {"ok": True, "problems": []}),
+                    ]), \
+                    mock.patch.object(knowledge.util, "run_cmd", side_effect=fake_run), \
+                    mock.patch.object(knowledge, "_job_lookup", return_value={"ok": True, "status": "QUEUED"}):
+                result = knowledge.upload(args)
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["lstest_gate"]["task_id"], "NOAH-1")
+        self.assertEqual(result["lstest_gate"]["run"], "202612151200")
+        self.assertTrue(result["lstest_gate"]["finish_gate"]["ok"])
+        files = [calls["cmd"][index + 1] for index, item in enumerate(calls["cmd"]) if item == "--file"]
+        self.assertEqual(files, ["result/202612151200/tool.log", "result/202612151200/gate.json"])
+        checks = json.loads(calls["cmd"][calls["cmd"].index("--checks") + 1])
+        self.assertTrue(checks["lstest_gate"]["ok"])
+        self.assertEqual(checks["lstest_gate"]["gate_sha256"], result["lstest_gate"]["gate_sha256"])
+        self.assertEqual(calls["cmd"][calls["cmd"].index("--task") + 1], "NOAH-1")
+        self.assertEqual(calls["cmd"][calls["cmd"].index("--run") + 1], "202612151200")
+
+    def test_document_upload_skips_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            args = sample_upload_args(tmp, "--source-kind", "document", "--dry-run")
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge.util, "run_cmd", return_value=(0, '{"batch_id": "dry"}', "")):
+                result = knowledge.upload(args)
+        self.assertIsNone(result["lstest_gate"])
 
 
 if __name__ == "__main__":

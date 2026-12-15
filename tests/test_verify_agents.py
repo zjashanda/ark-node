@@ -31,7 +31,7 @@ l3
 <!-- ARK_RULES:BEGIN -->
 ## lstest \u5f3a\u5236\u6267\u884c\u95e8\u7981
 serial_logs/ burn_logs/ tool.log cases.csv results.csv task.json
-finish_gate result audit gate.json
+finish_gate result audit verify_evidence gate.json --task-dir BLOCKED_LSTEST_GATE
 <!-- ARK_RULES:END -->
 """
     return text, description
@@ -59,6 +59,33 @@ class VerifyAgentsTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertFalse(result["managed"])
         self.assertFalse(result["standard"])
+
+    def test_bszheng_markerless_agent_is_unmanaged_failure(self) -> None:
+        result = verify_agents.audit_agent(
+            {
+                "name": "bszheng-win005-csk6+hisi烧录压测",
+                "description": "win005 烧录与 hisi 压测执行",
+                "instructions": "执行本节点烧录与压测任务。",
+            },
+            "2.9.21",
+            digest("l2"),
+            digest("l3"),
+        )
+        self.assertIsNotNone(result)
+        self.assertFalse(result["managed"])
+        self.assertFalse(result["standard"])
+
+    def test_legacy_visible_version_is_flagged(self) -> None:
+        text, description = standard_text()
+        text = text.replace("role body", "role body" + chr(10) + "按 NoahsArk 2.9.0 / Template 1.8.4 下执行。")
+        result = verify_agents.audit_agent(
+            {"name": "jinyiwei-test", "description": description, "instructions": text},
+            "2.9.21",
+            digest("l2"),
+            digest("l3"),
+        )
+        self.assertFalse(result["standard"])
+        self.assertTrue(any("legacy visible version declaration" in item for item in result["problems"]))
 
     def test_plain_assistant_is_ignored(self) -> None:
         result = verify_agents.audit_agent(

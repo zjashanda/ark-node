@@ -105,7 +105,7 @@ def legacy_candidate(agent: dict[str, Any]) -> bool:
     name = str(agent.get("name") or "").strip().lower()
     if not text.strip():
         return False
-    if name in ("mika", "mikark") or name.startswith(("锦衣卫", "翰林院")):
+    if name in ("mika", "mikark") or name.startswith(("锦衣卫", "翰林院", "bszheng-")):
         return True
     if any(token in name for token in ("工部", "户部", "兵部", "礼部")):
         return True

@@ -239,6 +239,26 @@ class RenderTest(unittest.TestCase):
         self.assertNotIn("old l2", rendered)
         self.assertTrue(meta["tier1_preserved"])
 
+    def test_legacy_visible_version_declaration_is_replaced(self) -> None:
+        current = CURRENT.replace(
+            "我是 pvm1005 的锦衣卫。",
+            "我是 pvm1005 的锦衣卫。" + chr(10) + "按 NoahsArk 2.9.0 / Template 1.8.4 下执行。",
+        )
+        rendered, meta = agent_sync.render_instructions(
+            current,
+            version="2.9.1",
+            l2="# L2 new\n",
+            l3="# L3 new\n",
+            l2_sha256="a" * 64,
+            l3_sha256="b" * 64,
+            legacy_compatible=True,
+        )
+        self.assertIn("当前 NoahsArk 体系下执行", rendered)
+        self.assertNotIn("NoahsArk 2.9.0", rendered)
+        self.assertNotIn("Template 1.8.4", rendered)
+        self.assertTrue(meta["legacy_version_replaced"])
+        self.assertEqual(meta["legacy_version_declarations"][0]["kind"], "noahsark_template_pair")
+
     def test_render_description_rewrites_ruleset_and_index(self) -> None:
         current = (
             "\u7ed1\u5b9a pvm1005 \u7684\u9526\u8863\u536b\uff1b"

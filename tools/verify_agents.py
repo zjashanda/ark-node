@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -85,6 +86,7 @@ def preserved_text(text: str) -> str:
 
 
 LEGACY_DEPT_TOKENS = ("工部", "户部", "兵部", "礼部")
+LEGACY_VERSION_RE = re.compile(r"(?:NoahsArk|Template)\s+\d+\.\d+(?:\.\d+)?")
 LSTEST_GATE_TOKENS = (
     "lstest 强制执行门禁",
     "serial_logs/",
@@ -95,7 +97,10 @@ LSTEST_GATE_TOKENS = (
     "task.json",
     "finish_gate",
     "result audit",
+    "verify_evidence",
     "gate.json",
+    "--task-dir",
+    "BLOCKED_LSTEST_GATE",
 )
 
 
@@ -111,7 +116,7 @@ def legacy_candidate(agent: dict[str, Any]) -> bool:
     if not text.strip():
         return False
     name = str(agent.get("name") or "").strip().lower()
-    if name in ("mika", "mikark") or name.startswith(("锦衣卫", "翰林院")):
+    if name in ("mika", "mikark") or name.startswith(("锦衣卫", "翰林院", "bszheng-")):
         return True
     if any(token in name for token in LEGACY_DEPT_TOKENS):
         return True
@@ -158,6 +163,9 @@ def audit_agent(
         problems.append("agent-rules.json referenced")
     if "## 自更新" in preserved:
         problems.append("legacy self-sync section present")
+    legacy_versions = sorted({match.group(0) for match in LEGACY_VERSION_RE.finditer(preserved)})
+    if legacy_versions:
+        problems.append("legacy visible version declaration: " + ", ".join(legacy_versions))
     for name in ("l2", "l3"):
         actual = digest(
             block_body(text, f"{name.upper()}_" + ("BASE" if name == "l2" else "SYSTEM"))

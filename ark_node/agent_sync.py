@@ -49,6 +49,16 @@ DESCRIPTION_RULESET_RE = re.compile(r"\u4f53\u7cfb\u89c4\u5219\u96c6\s+([^\s\uff
 DESCRIPTION_INDEX_RE = re.compile(r"\bindex\s+([0-9]+(?:\.[0-9]+)*)", re.IGNORECASE)
 DESCRIPTION_RULESET_TOKEN = "\u4f53\u7cfb\u89c4\u5219\u96c6"
 LEGACY_SELF_SYNC_END = "<!-- TIER1:END -->"
+LEGACY_VERSION_DECLARATION_PATTERNS = (
+    (
+        re.compile(
+            r"NoahsArk\s+\d+\.\d+(?:\.\d+)?\s*/\s*Template\s+\d+\.\d+(?:\.\d+)?\s*下?"
+        ),
+        "noahsark_template_pair",
+    ),
+    (re.compile(r"NoahsArk\s+\d+\.\d+(?:\.\d+)?\s*下?"), "noahsark_version"),
+    (re.compile(r"Template\s+\d+\.\d+(?:\.\d+)?\s*下?"), "template_version"),
+)
 ERROR_MESSAGES_ZH = {
     "BLOCKED_CONTEXT_AMBIGUOUS": "执行上下文冲突：平台智能体与本地会话信号不能同时存在。",
     "BLOCKED_CONTEXT_MISSING": "执行上下文缺少必要标识，同步已停止。",
@@ -442,6 +452,30 @@ def apply_legacy_authority_migration(
     return text, info
 
 
+def apply_legacy_version_migration(text: str, *, enabled: bool) -> tuple[str, dict[str, Any]]:
+    """Replace stale visible version pins with the stable current-system wording.
+
+    Role bodies are preserved by design, but older node agents sometimes carry
+    literal claims such as ``NoahsArk 2.9.0 / Template 1.8.4 下``. Those claims
+    survive TIER1 preservation and keep advertising a superseded system even
+    after L2/L3 are updated. Only the version declaration is rewritten; the
+    rest of the role text remains byte-for-byte unchanged.
+    """
+    declarations: list[dict[str, str]] = []
+    if enabled:
+        for pattern, kind in LEGACY_VERSION_DECLARATION_PATTERNS:
+            def replace(match: re.Match[str]) -> str:
+                declarations.append({"kind": kind, "text": match.group(0).strip()})
+                return "当前 NoahsArk 体系下"
+
+            text = pattern.sub(replace, text)
+    return text, {
+        "legacy_version_present": bool(declarations),
+        "legacy_version_replaced": bool(declarations),
+        "legacy_version_declarations": declarations,
+    }
+
+
 def render_instructions(
     current: str,
     *,
@@ -508,6 +542,10 @@ def render_instructions(
     )
     current, authority_meta = apply_legacy_authority_migration(
         current, enabled=authority_enabled, role_stub=role_stub
+    )
+    current, version_meta = apply_legacy_version_migration(
+        current,
+        enabled=legacy_compatible or migrate_legacy_self_sync or migrate_legacy_authority,
     )
     preserved_kind, preserved = preserved_region(current)
     if preserved is None:
@@ -583,6 +621,7 @@ def render_instructions(
         "agent_description_supplied": bool(agent_description.strip()),
         **legacy_meta,
         **authority_meta,
+        **version_meta,
     }
 
 def load_index(index_uri: str, timeout: float) -> dict[str, Any]:
@@ -1297,6 +1336,9 @@ def sync_platform(args: argparse.Namespace) -> int:
         "legacy_authority_kept_due_to_role": meta["legacy_authority_kept_due_to_role"],
         "legacy_authority_role_stub_inserted": meta.get("legacy_authority_role_stub_inserted", False),
         "legacy_authority_sections": meta["legacy_authority_sections"],
+        "legacy_version_present": meta.get("legacy_version_present", False),
+        "legacy_version_replaced": meta.get("legacy_version_replaced", False),
+        "legacy_version_declarations": meta.get("legacy_version_declarations", []),
         "repo_gate": gate["scope"],
         "repos": gate["repos"],
         "services": _service_status(index),
