@@ -668,6 +668,68 @@ class PlatformSyncTest(unittest.TestCase):
         self.assertIn("message_zh", receipt["error"])
 
 
+class MulticaUpdateHttpTest(unittest.TestCase):
+    def test_long_instructions_use_json_put_without_argv(self) -> None:
+        seen: dict[str, object] = {}
+        instructions = "角色正文和 lstest 门禁。\n" * 4000
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, *_args):
+                return b"{}"
+
+        def fake_urlopen(request, timeout):
+            seen["request"] = request
+            seen["timeout"] = timeout
+            return Response()
+
+        with mock.patch.object(
+            agent_sync,
+            "_multica_api_auth",
+            return_value=("https://platform.example", "secret-token"),
+        ):
+            with mock.patch.object(
+                agent_sync.urllib.request, "urlopen", side_effect=fake_urlopen
+            ):
+                agent_sync.multica_update(
+                    "multica",
+                    "workspace-1",
+                    "agent-1",
+                    instructions,
+                    timeout=30,
+                    retries=1,
+                    description="agent description",
+                )
+
+        request = seen["request"]
+        self.assertEqual(request.get_method(), "PUT")
+        self.assertEqual(request.full_url, "https://platform.example/api/agents/agent-1")
+        headers = {key.lower(): value for key, value in request.header_items()}
+        self.assertEqual(headers["x-workspace-id"], "workspace-1")
+        self.assertEqual(headers["authorization"], "Bearer secret-token")
+        payload = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(payload["instructions"], instructions)
+        self.assertEqual(payload["description"], "agent description")
+        self.assertNotIn(b"secret-token", request.data)
+
+    def test_missing_multica_config_blocks_without_network(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            missing = Path(raw) / "missing.json"
+            with mock.patch.dict(os.environ, {"MULTICA_CONFIG": str(missing)}, clear=False):
+                with mock.patch.object(agent_sync.urllib.request, "urlopen") as urlopen:
+                    with self.assertRaises(agent_sync.SyncError) as caught:
+                        agent_sync.multica_update(
+                            "multica", "workspace-1", "agent-1", "text", 30, 1
+                        )
+        self.assertEqual(caught.exception.code, "BLOCKED_MULTICA_AUTH")
+        urlopen.assert_not_called()
+
+
 class LegacyCompatibilityRenderTest(unittest.TestCase):
     def render(self, text: str, **kwargs):
         return agent_sync.render_instructions(

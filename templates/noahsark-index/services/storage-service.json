@@ -2,7 +2,7 @@
   "schema": "ark.storage-service.v1",
   "id": "svc.storage-service",
   "title": "Ark Storage Service（8090）",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "endpoint": "http://10.11.63.24:8090",
   "host": {
     "name": "linux003",
@@ -23,7 +23,7 @@
     "evidence": "2026-12-11 linux003 ark-servers@63d4cbc 部署；健康接口 version=1.7.1；capabilities protocol=2.0.0，supported_read_versions=[2.0.0]；legacy objects 写入返回 409；monorepo tests OK",
     "source_repo": "zjashanda/ark-servers",
     "source_subdir": "services/storage-8090",
-    "source_commit": "63d4cbcd629b1c4f1fe119e9656c572be8112dce",
+    "source_commit": "20668d7c24fd7cf2c8685ea4030370c0096756af",
     "source_note": "8090 源码已迁入 ark-servers 单仓；节点工作副本为 /home/administrator/ark-servers/services/storage-8090"
   },
   "legacy": {

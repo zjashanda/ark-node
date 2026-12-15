@@ -2,7 +2,7 @@
   "schema": "ark.knowledge-service.v1",
   "id": "svc.knowledge-service",
   "title": "NoahsArk Knowledge Service（8091）",
-  "version": "1.9.6",
+  "version": "1.9.10",
   "endpoint": "http://10.11.63.42:8091",
   "host": {
     "name": "bszT14",
@@ -23,7 +23,7 @@
     "artifact_note": "2026-12-14 源码基线 1.9.6：capabilities、extraction job、review、lifecycle、上传协议握手，以及 lifecycle task/node 别名筛选；节点工作副本为 /home/bszheng/ark-servers/services/knowledge-8091。",
     "source_repo": "zjashanda/ark-servers",
     "source_subdir": "services/knowledge-8091",
-    "source_commit": "da7a19db46c1d55c5f4c76459837c4794b4797c0",
+    "source_commit": "23f473cd66a4a729630613bac8c99c417afe54c1",
     "evidence": "2026-12-14 ark-servers@da7a19d；user systemd active；/healthz version=1.9.6、entries=229、freshness=fresh、degraded=[]；capabilities contract=2.0.0；lifecycle 可按 task_id=HALL-161 与 node=pvm1005 命中；8091 269 tests OK (2 skipped)。"
   },
   "knowledge_upload_contract": {

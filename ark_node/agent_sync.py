@@ -15,6 +15,8 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -61,6 +63,7 @@ ERROR_MESSAGES_ZH = {
     "FAILED_RETRY_EXHAUSTED": "网络或远端读取重试耗尽，同步失败。",
     "FAILED_PLATFORM_GET": "读取平台智能体失败，未继续写入。",
     "FAILED_PLATFORM_UPDATE": "写入平台智能体失败，已尝试恢复原内容。",
+    "BLOCKED_MULTICA_AUTH": "缺少可用的 Multica 平台凭据，未写入任何内容。",
     "FAILED_LOCAL_BOOTSTRAP": "本地 agent.md 同步失败。",
     "READBACK_MISMATCH": "写入后回读与目标不一致，已恢复原内容并二次回读确认。",
     "ROLLBACK_FAILED": "回读不一致且恢复原内容失败，无法确认平台已回到同步前状态。",
@@ -771,6 +774,47 @@ def _multica_base(bin_path: str, workspace_id: str) -> list[str]:
     return [bin_path, "--workspace-id", workspace_id, "agent"]
 
 
+def _multica_api_auth() -> tuple[str, str]:
+    """读取 Multica CLI 的本地凭据，供不经过 argv 的 JSON API 写入使用。
+
+    说明正文可能超过 Windows 命令行上限，因此不能把 instructions 作为
+    ``multica agent update --instructions`` 的参数。凭据只从进程环境或
+    CLI 自己的 0600 配置文件读取，绝不写入回执或错误详情。
+    """
+
+    config_override = os.environ.get("MULTICA_CONFIG")
+    config_path = (
+        Path(config_override).expanduser()
+        if config_override
+        else Path.home() / ".multica" / "config.json"
+    )
+    try:
+        config = util.read_json(config_path)
+    except (OSError, ValueError, TypeError) as exc:
+        raise SyncError(
+            "BLOCKED_MULTICA_AUTH",
+            f"无法读取 Multica 配置：{config_path}: {type(exc).__name__}",
+            stage="platform_write",
+        ) from exc
+    if not isinstance(config, dict):
+        raise SyncError(
+            "BLOCKED_MULTICA_AUTH",
+            "Multica 配置不是 JSON 对象",
+            stage="platform_write",
+        )
+    server = str(
+        os.environ.get("MULTICA_SERVER_URL") or config.get("server_url") or ""
+    ).strip().rstrip("/")
+    token = str(os.environ.get("MULTICA_TOKEN") or config.get("token") or "").strip()
+    if not server or not token:
+        raise SyncError(
+            "BLOCKED_MULTICA_AUTH",
+            "Multica 配置缺少 server_url 或 token",
+            stage="platform_write",
+        )
+    return server, token
+
+
 def multica_get(bin_path: str, workspace_id: str, agent_id: str, timeout: float, retries: int) -> dict[str, Any]:
     def call() -> dict[str, Any]:
         result = subprocess.run(
@@ -817,34 +861,56 @@ def multica_update(
     retries: int,
     description: str | None = None,
 ) -> None:
+    server, token = _multica_api_auth()
+    endpoint = server if server.endswith("/api") else server + "/api"
+    url = f"{endpoint}/agents/{agent_id}"
+    payload: dict[str, Any] = {"instructions": instructions}
+    if description is not None:
+        payload["description"] = description
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
     def call() -> None:
-        command = [
-            *_multica_base(bin_path, workspace_id),
-            "update",
-            agent_id,
-            "--instructions",
-            instructions,
-        ]
-        if description is not None:
-            command.extend(["--description", description])
-        command.extend(["--output", "json"])
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
+        request = urllib.request.Request(
+            url,
+            data=body,
+            method="PUT",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "X-Workspace-ID": workspace_id,
+                "Accept": "application/json",
+                "Content-Type": "application/json; charset=utf-8",
+                "User-Agent": "ark-node-agent-sync/1",
+            },
         )
-        if result.returncode != 0:
-            detail = (result.stderr or result.stdout).strip()[:300]
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                response.read()
+        except urllib.error.HTTPError as exc:
+            detail = util.redact(exc.read(500).decode("utf-8", "replace")).strip()[:300]
+            if exc.code in (401, 403):
+                raise SyncError(
+                    "BLOCKED_MULTICA_AUTH",
+                    f"HTTP {exc.code}: {detail or 'platform rejected credentials'}",
+                    stage="platform_write",
+                    target=agent_id,
+                    retryable=False,
+                ) from exc
+            raise SyncError(
+                "FAILED_PLATFORM_UPDATE",
+                f"HTTP {exc.code}: {detail}",
+                stage="platform_write",
+                target=agent_id,
+                retryable=exc.code in (408, 429) or exc.code >= 500,
+            ) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            detail = util.redact(f"{type(exc).__name__}: {exc}")[:300]
             raise SyncError(
                 "FAILED_PLATFORM_UPDATE",
                 detail,
                 stage="platform_write",
                 target=agent_id,
-                retryable=_transient(detail),
-            )
+                retryable=True,
+            ) from exc
 
     _retry(call, retries, f"multica update {agent_id}")
 
