@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.9.18",
+  "version": "2.9.19",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
