@@ -53,13 +53,13 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-VERSION = "1.8.7"
+VERSION = "1.8.8"
 MANIFEST_SCHEMA = "ark.agent-template.manifest.v1"
 TEMPLATE_SCHEMA = "ark.agent-template.v1"
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent.parent
-DEFAULT_VERSION = "1.8.7"
+DEFAULT_VERSION = "1.8.8"
 DEFAULT_PREFIX = "noahsark/agent-template"
 DEFAULT_BUCKET = "listenai-test-internal"
 DEFAULT_VISIBILITY = "public-read"

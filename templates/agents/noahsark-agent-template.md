@@ -1,4 +1,4 @@
-# NoahsArk 智能体模板 v1.8.7
+# NoahsArk 智能体模板 v1.8.8
 
 **这份文件是给「新建一个 NoahsArk 智能体」的人（或智能体自己）读的执行草案。**
 读完之后你应该能独立完成：选角色 → 填 profile → 建 Multica Agent → 首次自检 → 交回执。
@@ -14,7 +14,7 @@
 | 项目 | 值 |
 |---|---|
 | 模板 schema | `ark.agent-template.v1` |
-| 模板版本 | `1.8.7` |
+| 模板版本 | `1.8.8` |
 | 配套机器可读配置 | `agent-profile.v1.json`（同目录） |
 | 配套校验器 | `verify-template.py`（同目录） |
 | 兼容 | `agent-profile.v1`，ark-node ≥ 0.1.0 |
@@ -410,7 +410,7 @@ python -m lstest.scripts.console_audit --roots D:\zhsh\workspace\repos,D:\zhsh\w
 
 禁止：未验证的正则直接进 profile；把噪声行当标记；只看单轮日志就断定“设备不输出该标记”（须换命令词或换场景再试）。
 
-## 严格照 lstest 框架执行
+## 严格照 lstest 框架执行（强制）
 
 - 结果目录：`result/<YYYYmmddHHMM>/` 时间戳运行目录，内含六项 `serial_logs/`、`burn_logs/`、`tool.log`、`cases.csv`、`results.csv`、`task.json`
 - `tool.log` 流水账格式由 lstest 渲染，禁止手写或自拼字段；设备动作走 `artifacts.emit_action()`
@@ -419,6 +419,9 @@ python -m lstest.scripts.console_audit --roots D:\zhsh\workspace\repos,D:\zhsh\w
 - 串口生命周期：默认不断开，只有 `TASK_DONE` / `INTERRUPT`
 - 禁止自创 `snapshot_*`、`summary_latest.md`、`analysis.*`、`manifest.json`、`monitor/`、`prev_result_*`、`runs/`、`archive_*` 等结构
 - 框架缺能力时报 `NEEDS_REVIEW`，不得现场发明新结构
+- 收尾门禁（强制）：运行 `python -m lstest.scripts.finish_gate --task-dir <任务目录> --run <运行目录名> --repo-root <repos> --write`，再运行 `python -u lstest/scripts/lstest.py result audit --run-dir <结果目录>`；两者通过才能判 PASS。
+- 缺 `gate.json`、`gate.json ok=false`、audit FAIL、六项缺失、`tool.log` 被手改、`task_id` 与任务目录不一致、长跑未到目标轮次时，只能报 `BLOCKED` 或 `NEEDS_REVIEW`。
+- 上传 8090/8091 前必须通过 `finish_gate` / `require_pass`；未通过门禁的证据不得上传，也不得作为 candidate/validation 证据。
 ### 门禁适用范围
 
 | 角色 | 是否需要 repos/ 与同步门禁 |
