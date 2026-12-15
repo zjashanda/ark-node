@@ -101,6 +101,9 @@ def commit_message(item: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    print("RETIRED: 旧 proposal/outbox 通道已停用；请走平台审批后的 promotion 服务。",
+          file=sys.stderr)
+    return 2
     parser = argparse.ArgumentParser(description="候选 → lstest 待合并分支")
     parser.add_argument("--proposal-id", required=True)
     parser.add_argument("--outbox", default=OUTBOX)

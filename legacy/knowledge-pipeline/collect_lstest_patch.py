@@ -225,6 +225,9 @@ def create_review_issue(title: str, body: str, assignee: str, multica: str, work
 
 
 def main(argv: list[str] | None = None) -> int:
+    print("RETIRED: POST /v1/proposals 已退役；请走平台任务 -> 8090 batch/seal -> 8091 extraction-job。",
+          file=sys.stderr)
+    return 2
     parser = argparse.ArgumentParser(description="从 8090 收集 lstest 修改并创建候选")
     parser.add_argument("--node", required=True, help="上传方节点名")
     parser.add_argument("--task", required=True)

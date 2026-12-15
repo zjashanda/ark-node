@@ -427,7 +427,7 @@
       "path": "/v1/reviews/{review_id}/decision",
       "scope": "write",
       "verified": "local-tests",
-      "note": "approved/rejected/needs_more_evidence；只有审核角色可调用，智能体不得代替 Mika 批准。"
+      "note": "approved/rejected/needs_more_evidence；必须携带 platform_task，且 review.issue_ref 已关联并与 issue_id 一致；只有审核角色可调用，智能体不得代替 Mika 批准。"
     },
     {
       "name": "执行 promotion",
