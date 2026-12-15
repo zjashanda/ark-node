@@ -259,6 +259,28 @@ class RenderTest(unittest.TestCase):
         self.assertTrue(meta["legacy_version_replaced"])
         self.assertEqual(meta["legacy_version_declarations"][0]["kind"], "noahsark_template_pair")
 
+    def test_ark_rules_example_is_not_rewritten_and_render_is_idempotent(self) -> None:
+        current = CURRENT.replace(
+            "我是 pvm1005 的锦衣卫。",
+            "我是 pvm1005 的锦衣卫。" + chr(10) + "按 NoahsArk 2.9.0 / Template 1.8.4 下执行。",
+        )
+        l2 = "# L2 new\n\n示例：NoahsArk 2.9.0 / Template 1.8.4\n"
+        kwargs = dict(
+            version="2.9.1",
+            l2=l2,
+            l3="# L3 new\n",
+            l2_sha256="a" * 64,
+            l3_sha256="b" * 64,
+            legacy_compatible=True,
+        )
+        first, meta = agent_sync.render_instructions(current, **kwargs)
+        second, second_meta = agent_sync.render_instructions(first, **kwargs)
+        self.assertEqual(first, second)
+        self.assertIn("当前 NoahsArk 体系下执行", first)
+        self.assertIn("示例：NoahsArk 2.9.0 / Template 1.8.4", first)
+        self.assertTrue(meta["legacy_version_replaced"])
+        self.assertFalse(second_meta["legacy_version_replaced"])
+
     def test_render_description_rewrites_ruleset_and_index(self) -> None:
         current = (
             "\u7ed1\u5b9a pvm1005 \u7684\u9526\u8863\u536b\uff1b"

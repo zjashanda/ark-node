@@ -462,13 +462,23 @@ def apply_legacy_version_migration(text: str, *, enabled: bool) -> tuple[str, di
     rest of the role text remains byte-for-byte unchanged.
     """
     declarations: list[dict[str, str]] = []
-    if enabled:
+
+    def migrate(segment: str) -> str:
+        if not enabled:
+            return segment
         for pattern, kind in LEGACY_VERSION_DECLARATION_PATTERNS:
             def replace(match: re.Match[str]) -> str:
                 declarations.append({"kind": kind, "text": match.group(0).strip()})
                 return "当前 NoahsArk 体系下"
 
-            text = pattern.sub(replace, text)
+            segment = pattern.sub(replace, segment)
+        return segment
+
+    ark = ARK_RE.search(text)
+    if ark:
+        text = migrate(text[:ark.start()]) + ark.group(0) + migrate(text[ark.end():])
+    else:
+        text = migrate(text)
     return text, {
         "legacy_version_present": bool(declarations),
         "legacy_version_replaced": bool(declarations),
