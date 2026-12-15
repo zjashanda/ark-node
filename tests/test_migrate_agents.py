@@ -54,9 +54,16 @@ class MigrateAgentsTests(unittest.TestCase):
             report_path = sorted(report_dir.glob("agent-migration-*.json"))[-1]
             return json.loads(report_path.read_text(encoding="utf-8"))
 
-    def test_markerless_agent_is_not_auto_migrated(self) -> None:
+    def test_markerless_noahsark_agent_is_auto_migrated(self) -> None:
         report = self.run_main(
-            [agent("a1", "mika", "NoahsArk 体系最新契约（index 2.5.7）\nrole")]
+            [agent("a1", "mika", "NoahsArk index.md role")]
+        )
+        self.assertEqual(len(report["agents"]), 1)
+        self.assertTrue(report["agents"][0]["legacy_adopted"])
+
+    def test_plain_assistant_is_not_auto_migrated(self) -> None:
+        report = self.run_main(
+            [agent("a2", "assistant", "do one fixed task, no system reference")]
         )
         self.assertEqual(report["agents"], [])
 

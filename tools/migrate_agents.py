@@ -4,7 +4,8 @@
 This tool is intentionally explicit:
 
 * default is read-only (``--apply`` is required to write);
-* only agents carrying ``ARK_RULES`` or ``TIER1`` are considered managed;
+* markers define managed agents, but markerless NoahsArk-looking agents are
+  included by default so a newly created agent cannot be skipped silently;
 * each candidate is synced through ``python -m ark_node agent-sync``, never by
   string-replacing version numbers;
 * dry-run prints the affected list before anything is changed.
@@ -258,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--include-legacy",
         action="store_true",
-        help="include markerless NoahsArk agents, or explicit --agent-id selections",
+        help="compatibility alias; markerless NoahsArk agents are included by default",
     )
     parser.add_argument("--keep-legacy-self-sync", action="store_true",
                         help="do not remove the old TIER1 ## 自更新 section")
@@ -304,10 +305,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             explicitly_selected = bool(selected and agent_id in selected)
             is_managed = managed(agent)
-            is_legacy = (
-                bool(getattr(args, "include_legacy", False))
-                and (legacy_candidate(agent) or explicitly_selected)
-            )
+            is_legacy = legacy_candidate(agent) or explicitly_selected
             if not args.include_unmanaged and not is_managed and not is_legacy:
                 continue
             entry: dict[str, Any] = {

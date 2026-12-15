@@ -78,6 +78,98 @@ def preserved_text(text: str) -> str:
     return text[:start] + text[finish + len(end) :]
 
 
+LEGACY_DEPT_TOKENS = ("工部", "户部", "兵部", "礼部")
+LSTEST_GATE_TOKENS = (
+    "lstest 强制执行门禁",
+    "serial_logs/",
+    "burn_logs/",
+    "tool.log",
+    "cases.csv",
+    "results.csv",
+    "task.json",
+    "finish_gate",
+    "result audit",
+    "gate.json",
+)
+
+
+def legacy_candidate(agent: dict[str, Any]) -> bool:
+    """Recognize NoahsArk agents created before ARK_RULES/TIER1.
+
+    New agents are often created by copying a role description and do not yet
+    carry the generated markers. They must not be skipped silently: the
+    standard audit treats them as unmanaged failures until agent-sync adopts
+    them and writes the standard layers.
+    """
+    text = str(agent.get("instructions") or "")
+    if not text.strip():
+        return False
+    name = str(agent.get("name") or "").strip().lower()
+    if name in ("mika", "mikark") or name.startswith(("锦衣卫", "翰林院")):
+        return True
+    if any(token in name for token in LEGACY_DEPT_TOKENS):
+        return True
+    lowered = text.lower()
+    return "noahsark" in lowered and (
+        "index.md" in lowered or "体系" in text or "锦衣卫" in text
+    )
+
+
+def audit_agent(
+    agent: dict[str, Any],
+    index_version: str,
+    expected_l2: str,
+    expected_l3: str,
+) -> dict[str, Any] | None:
+    text = str(agent.get("instructions") or "")
+    managed = "ARK_RULES:BEGIN" in text or "TIER1:BEGIN" in text
+    if not managed:
+        if not legacy_candidate(agent):
+            return None
+        return {
+            "managed": False,
+            "standard": False,
+            "ruleset": "",
+            "problems": ["missing ARK_RULES/TIER1 markers"],
+        }
+
+    marker = "<!-- ruleset "
+    start = text.find(marker)
+    actual_ruleset = text[start + len(marker) :].split()[0] if start != -1 else ""
+    problems: list[str] = []
+    if actual_ruleset != index_version:
+        problems.append(f"ruleset={actual_ruleset}")
+    current_description = str(agent.get("description") or "")
+    expected_description, _ = render_description(
+        current_description,
+        index_version,
+        str(agent.get("name") or ""),
+    )
+    if expected_description.strip() != current_description.strip():
+        problems.append("description version stale")
+    preserved = preserved_text(text)
+    if "agent-rules.json" in preserved:
+        problems.append("agent-rules.json referenced")
+    if "## 自更新" in preserved:
+        problems.append("legacy self-sync section present")
+    for name in ("l2", "l3"):
+        actual = digest(
+            block_body(text, f"{name.upper()}_" + ("BASE" if name == "l2" else "SYSTEM"))
+        )
+        expected = expected_l2 if name == "l2" else expected_l3
+        if actual != expected:
+            problems.append(f"{name} sha mismatch")
+    missing_gate = [token for token in LSTEST_GATE_TOKENS if token not in text]
+    if missing_gate:
+        problems.append("lstest gate missing: " + ", ".join(missing_gate))
+    return {
+        "managed": True,
+        "standard": not problems,
+        "ruleset": actual_ruleset,
+        "problems": problems,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify managed agents against online v1.0.2 layers")
     parser.add_argument("--workspace-id", action="append", default=[])
@@ -101,6 +193,7 @@ def main(argv: list[str] | None = None) -> int:
                                         "05d2ea55-8a23-4395-9723-82ed5715cc8e"]
     failures = []
     checked = 0
+    unmanaged = 0
     for workspace_id in workspaces:
         agents = run_json(
             [args.multica_bin, "--workspace-id", workspace_id, "agent", "list", "--output", "json"],
@@ -111,41 +204,37 @@ def main(argv: list[str] | None = None) -> int:
         for agent in agents:
             if not isinstance(agent, dict) or agent.get("archived_at"):
                 continue
-            text = str(agent.get("instructions") or "")
-            if "ARK_RULES:BEGIN" not in text and "TIER1:BEGIN" not in text:
-                continue
-            checked += 1
-            marker = "<!-- ruleset "
-            start = text.find(marker)
-            actual_ruleset = text[start + len(marker) :].split()[0] if start != -1 else ""
-            problems = []
-            if actual_ruleset != str(index.get("version")):
-                problems.append(f"ruleset={actual_ruleset}")
-            current_description = str(agent.get("description") or "")
-            expected_description, _ = render_description(
-                current_description,
+            result = audit_agent(
+                agent,
                 str(index.get("version") or ""),
-                str(agent.get("name") or ""),
+                expected["l2"],
+                expected["l3"],
             )
-            if expected_description.strip() != current_description.strip():
-                problems.append("description version stale")
-            preserved = preserved_text(text)
-            if "agent-rules.json" in preserved:
-                problems.append("agent-rules.json referenced")
-            if "## 自更新" in preserved:
-                problems.append("legacy self-sync section present")
-            for name in ("l2", "l3"):
-                actual = digest(block_body(text, f"{name.upper()}_" + ("BASE" if name == "l2" else "SYSTEM")))
-                if actual != expected[name]:
-                    problems.append(f"{name} sha mismatch")
-            status = "PASS" if not problems else "FAIL"
-            print(f"{status:<4} {workspace_id[:8]} {agent.get('name')} ruleset={actual_ruleset}")
-            if problems:
+            if result is None:
+                continue
+            if result["managed"]:
+                checked += 1
+            else:
+                unmanaged += 1
+            status = "PASS" if result["standard"] else "FAIL"
+            print(
+                f"{status:<4} {workspace_id[:8]} {agent.get('name')} "
+                f"ruleset={result['ruleset']} managed={result['managed']}"
+            )
+            if not result["standard"]:
                 failures.append(
-                    {"workspace_id": workspace_id, "agent_id": agent.get("id"),
-                     "agent_name": agent.get("name"), "problems": problems}
+                    {
+                        "workspace_id": workspace_id,
+                        "agent_id": agent.get("id"),
+                        "agent_name": agent.get("name"),
+                        "unmanaged": not result["managed"],
+                        "problems": result["problems"],
+                    }
                 )
-    print(json.dumps({"ok": not failures, "checked": checked, "failures": failures}, ensure_ascii=False))
+    print(json.dumps(
+        {"ok": not failures, "checked": checked, "unmanaged": unmanaged, "failures": failures},
+        ensure_ascii=False,
+    ))
     return 0 if not failures else 1
 
 
