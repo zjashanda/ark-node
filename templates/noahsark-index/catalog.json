@@ -647,7 +647,7 @@
         ],
         "detail": "创建/接入锦衣卫智能体只有一种正确方式：运行 ark-node agent ensure（幂等 find_or_create）。禁止用平台 UI 或 multica agent create/update 手写 instructions/description——手写产物不含规范标记块和层 SHA，会被 agent-sync 判为未接入。该命令拉取 index ensure 契约和 agent-layers(v1.0.13)，渲染 TIER1/ARK_RULES/L2_BASE/L3_SYSTEM 规范块，create-or-update 平台 Agent，回读并写 ark.agent-onboarding.v1 回执。",
         "commands": [
-          "取工具(节点未装 2.9.26 时)：下载 https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/repos/ark-node/ark-node-cca67bcb4240.tar.gz 并校验 sha256 a07262f23074034c38d5472a7abab1074dc24c2785962fdfae957fa089b0ce0d，解压后进入目录",
+          "取工具(节点未装 ark-node 2.9.26+ 时)：从 OSS noahsark/repos/ark-node/ 下载与当前 index 的 git.ark-node pin 一致的 ark-node tarball（ark-node-<commit>.tar.gz），按对应版本 bundles.json 记录的 sha256 校验后解压进入目录",
           "运行(唯一正确做法)：python -m ark_node agent ensure --workspace-id <ws> --agent-name <名> --role jinyiwei --node <node> --runtime-id <rt> --index-uri https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json --apply --create（已存在则去掉 --create）",
           "回执校验：ark.agent-onboarding.v1 status=COMPLETE；markers 全 true、ruleset=2.9.26、layer=v1.0.13、L2/L3 SHA 回读一致；未通过按 BLOCKED_* 停止，不得宣称接入成功"
         ],
