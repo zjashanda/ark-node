@@ -199,6 +199,51 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--skip-receipt", action="store_true")
     sync.add_argument("--json", action="store_true")
 
+    # --------------------------------------------------------------- agent
+    agent = sub.add_parser("agent", help="智能体接入（幂等 ensure：平台 Agent 或本地会话）")
+    agent_sub = agent.add_subparsers(dest="agent_command", metavar="<action>")
+    ensure = agent_sub.add_parser(
+        "ensure", help="幂等接入：已有更新、缺失预览/创建；默认 dry-run"
+    )
+    ensure.add_argument("--context", choices=["platform", "local"], default=None)
+    ensure.add_argument("--workspace-id", default=None)
+    ensure.add_argument("--agent-id", default=None)
+    ensure.add_argument("--agent-name", default=None)
+    ensure.add_argument("--role", default="jinyiwei")
+    ensure.add_argument("--run-id", default=None)
+    ensure.add_argument("--session-id", default=None)
+    ensure.add_argument("--agent-dir", default=None)
+    ensure.add_argument("--node", default=None)
+    ensure.add_argument("--runtime", default=None)
+    ensure.add_argument("--index-uri", default=None)
+    ensure.add_argument("--storage-url", default=None)
+    ensure.add_argument("--knowledge-url", default=None)
+    ensure.add_argument("--repos-root", default=None)
+    ensure.add_argument("--required-repos", default="ark-kb,ark-node,lstest,burner")
+    ensure.add_argument("--skip-repos", action="store_true")
+    ensure.add_argument(
+        "--apply",
+        action="store_true",
+        help="真正写入平台或本地；缺省只读（dry-run）",
+    )
+    ensure.add_argument(
+        "--create",
+        action="store_true",
+        help="允许创建缺失的平台 Agent；必须与 --apply 同时使用才写平台",
+    )
+    ensure.add_argument("--receipt-dir", default=None)
+    ensure.add_argument("--backup-dir", default=None)
+    ensure.add_argument("--multica-bin", default="multica")
+    ensure.add_argument("--timeout", type=float, default=20.0)
+    ensure.add_argument("--retries", type=int, default=3)
+    ensure.add_argument("--allow-repair", action="store_true")
+    ensure.add_argument("--adopt-existing", action="store_true")
+    ensure.add_argument("--migrate-legacy-self-sync", action="store_true")
+    ensure.add_argument("--strict-template", action="store_true")
+    ensure.add_argument("--local-platform", choices=["codex", "opencode"], default=None)
+    ensure.add_argument("--skip-receipt", action="store_true")
+    ensure.add_argument("--json", action="store_true")
+
     # -------------------------------------------------------------- fetch
     fetch = sub.add_parser("fetch", help="安全取件（status/index/fetch/archive）")
     fetch.add_argument("argv", nargs=argparse.REMAINDER, help="透传给 fetch 子命令")
@@ -254,6 +299,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             from . import agent_sync
 
             return agent_sync.run(args)
+        if args.command == "agent":
+            if getattr(args, "agent_command", None) != "ensure":
+                util.info("agent requires a subcommand: ensure")
+                return util.EXIT_USAGE
+            from . import agent_ensure
+
+            return agent_ensure.run(args)
         if args.command == "fetch":
             from . import fetch as fetch_mod
 

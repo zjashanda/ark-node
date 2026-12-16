@@ -75,7 +75,24 @@
       "ARK_RULES"
     ],
     "failure_policy": "保留旧 L2/L3，写 sync_error，不得半更新",
-    "requires_new_session_after_update": true
+    "requires_new_session_after_update": true,
+    "ensure": {
+      "schema": "ark.agent-ensure.v1",
+      "mode": "find_or_create",
+      "default_operation": "check",
+      "required_markers": ["TIER1", "ARK_RULES", "L2_BASE", "L3_SYSTEM"],
+      "required_readback": ["workspace_id", "agent_id", "runtime_id", "ruleset", "layer_version", "l2_sha256", "l3_sha256", "description", "onboarding_receipt"],
+      "role_policies": {
+        "node-executor": {"repo_gate_required": true, "required_repos": ["ark-kb", "ark-node", "lstest", "burner"], "runtime_required": true, "service_capabilities_required": true},
+        "jinyiwei": {"repo_gate_required": true, "required_repos": ["ark-kb", "ark-node", "lstest", "burner"], "runtime_required": true, "service_capabilities_required": true},
+        "hardware-bench": {"repo_gate_required": true, "required_repos": ["ark-kb", "ark-node", "lstest", "burner"], "runtime_required": true, "service_capabilities_required": true},
+        "coordinator": {"repo_gate_required": false, "required_repos": [], "runtime_required": true, "service_capabilities_required": false},
+        "knowledge-curator": {"repo_gate_required": true, "required_repos": ["ark-kb", "ark-node"], "runtime_required": true, "service_capabilities_required": true}
+      },
+      "service_capabilities": {"storage_path": "/storage/v1/capabilities", "knowledge_path": "/v1/capabilities", "required_protocol": "2.0.0"},
+      "receipt_schema": "ark.agent-onboarding.v1",
+      "block_codes": ["BLOCKED_ENSURE_CONTRACT_MISSING", "BLOCKED_AGENT_NOT_FOUND", "BLOCKED_AGENT_STANDARD", "BLOCKED_AGENT_SYNC", "BLOCKED_AGENT_READBACK", "BLOCKED_RUNTIME_MISMATCH", "BLOCKED_STALE_REPO", "BLOCKED_CAPABILITY_UNAVAILABLE", "BLOCKED_RECEIPT_INCOMPLETE"]
+    }
   },
   "regions": [
     {
@@ -612,7 +629,44 @@
         ],
         "block_codes": [
           "BLOCKED_APPROVAL_REQUIRED",
-          "BLOCKED_ENDPOINT_UNRESOLVED"
+          "BLOCKED_ENDPOINT_UNRESOLVED",
+          "BLOCKED_AGENT_STANDARD",
+          "BLOCKED_AGENT_SYNC",
+          "BLOCKED_AGENT_READBACK",
+          "BLOCKED_RECEIPT_INCOMPLETE"
+        ]
+      },
+      {
+        "id": "agent.ensure",
+        "scope": "agent",
+        "title": "幂等创建或更新 Agent 并接入体系",
+        "automation": "confirm",
+        "requires": [
+          "runtime.identify",
+          "node.agent.bind"
+        ],
+        "detail": "按 workspace、Agent 类型和节点查找现有 Agent；存在则更新，不存在则创建。创建或更新后必须执行 agent-sync、三层说明和规则层 SHA 回读、runtime/仓库/服务能力检查并写 ark.agent-onboarding.v1 回执。任一检查失败不得标记接入成功。",
+        "commands": [
+          "ark-node agent ensure --index-uri <index> --workspace-id <ws> --agent-name <name> --role <role> --node <node> --runtime-id <runtime>",
+          "agent-sync --mode platform --check；获授权后才可 --apply",
+          "回读 TIER1/ARK_RULES/L2_BASE/L3_SYSTEM、ruleset、L2/L3 SHA、runtime、repo_gate 和 capabilities"
+        ],
+        "acceptance": [
+          "ACCEPT_AGENT_STANDARD",
+          "ACCEPT_AGENT_SYNC",
+          "ACCEPT_AGENT_READBACK",
+          "ACCEPT_ONBOARDING_RECEIPT"
+        ],
+        "block_codes": [
+          "BLOCKED_ENSURE_CONTRACT_MISSING",
+          "BLOCKED_AGENT_NOT_FOUND",
+          "BLOCKED_AGENT_STANDARD",
+          "BLOCKED_AGENT_SYNC",
+          "BLOCKED_AGENT_READBACK",
+          "BLOCKED_RUNTIME_MISMATCH",
+          "BLOCKED_STALE_REPO",
+          "BLOCKED_CAPABILITY_UNAVAILABLE",
+          "BLOCKED_RECEIPT_INCOMPLETE"
         ]
       },
       {
@@ -878,6 +932,26 @@
         "rule": "角色、图标、模型、并发已确认并绑定到该节点 runtime。"
       },
       {
+        "id": "ACCEPT_AGENT_STANDARD",
+        "title": "Agent 体系标准",
+        "rule": "Agent 说明包含 TIER1、ARK_RULES、L2_BASE、L3_SYSTEM，且 ruleset、layer version 与当前 index/layer manifest 一致。"
+      },
+      {
+        "id": "ACCEPT_AGENT_SYNC",
+        "title": "Agent 同步",
+        "rule": "agent-sync check/apply 完成，回读 changed=false；失败不得继续任务。"
+      },
+      {
+        "id": "ACCEPT_AGENT_READBACK",
+        "title": "Agent 回读",
+        "rule": "workspace_id、agent_id、runtime_id、description、L2/L3 SHA 和规则标记全部回读一致。"
+      },
+      {
+        "id": "ACCEPT_ONBOARDING_RECEIPT",
+        "title": "Agent 接入回执",
+        "rule": "ark.agent-onboarding.v1 回执完整，包含操作类型、上下文、版本、层 SHA、repo gate、能力状态和最终结论。"
+      },
+      {
         "id": "ACCEPT_GIT_READ",
         "title": "Git 只读",
         "rule": "GIT_REMOTE_READ_PASS：可 clone/pull；私有库按权限。"
@@ -1109,6 +1183,54 @@
         "area": "receipt",
         "meaning": "接入回执缺项或证据未回读",
         "action": "补齐结论与证据后再声明接入完成。"
+      },
+      {
+        "code": "BLOCKED_ENSURE_CONTRACT_MISSING",
+        "area": "agent",
+        "meaning": "index 缺少 agent ensure 机器契约",
+        "action": "停止创建或更新，先发布包含 ensure 契约的 index。"
+      },
+      {
+        "code": "BLOCKED_AGENT_NOT_FOUND",
+        "area": "agent",
+        "meaning": "目标 Agent 不存在且未获创建授权",
+        "action": "先展示创建预览，取得明确授权后使用 --create --apply。"
+      },
+      {
+        "code": "BLOCKED_AGENT_STANDARD",
+        "area": "agent",
+        "meaning": "Agent 缺少标准三层说明或规则版本",
+        "action": "执行 agent-sync 迁移并回读 TIER1/ARK_RULES/L2/L3。"
+      },
+      {
+        "code": "BLOCKED_AGENT_SYNC",
+        "area": "agent",
+        "meaning": "Agent 规则层或同步结果与当前 index 不一致",
+        "action": "停止任务，按 agent-sync receipt 排查层 SHA 和回读结果。"
+      },
+      {
+        "code": "BLOCKED_AGENT_READBACK",
+        "area": "agent",
+        "meaning": "Agent 写入后回读不一致",
+        "action": "停止并回滚或等待人工处理，不得标记接入完成。"
+      },
+      {
+        "code": "BLOCKED_RUNTIME_MISMATCH",
+        "area": "runtime",
+        "meaning": "Agent 缺少 runtime 或绑定 runtime 与目标节点不一致",
+        "action": "重新识别 runtime 并回读绑定关系。"
+      },
+      {
+        "code": "BLOCKED_STALE_REPO",
+        "area": "git",
+        "meaning": "节点必要仓库未对齐当前 index pin 或工作树不干净",
+        "action": "先只读同步/核对仓库；不得覆盖未提交改动。"
+      },
+      {
+        "code": "BLOCKED_CAPABILITY_UNAVAILABLE",
+        "area": "capability",
+        "meaning": "节点所需服务 capabilities 不可达或协议不匹配",
+        "action": "停止任务，核对服务端点、协议版本和节点网络。"
       },
       {
         "code": "BLOCKED_APPROVAL_REQUIRED",
