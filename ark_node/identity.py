@@ -30,6 +30,7 @@ DEFAULT_ROLE = "node"
 NA_NODE_ID = "NA-NODE-ID-NOT-PROVIDED"
 NA_HOSTNAME = "NA-HOSTNAME-NOT-PROVIDED"
 NA_PRIMARY_IP = "NA-DECLARED-IP-NOT-PROVIDED"
+NA_REACHABILITY = "NA-REACHABILITY-NOT-CHECKED"
 DEFAULT_STORAGE_API = "http://10.11.63.24:8090"
 
 # node_id 允许的字符集；主机名里其余字符统一折叠为 "-"。
@@ -245,6 +246,8 @@ def resolve(node_id: Optional[str] = None, root: Optional[str] = None,
         "hostname": observed_hostname,
         "hostname_source": hostname_source,
         "primary_ip": primary_ip,
+        "primary_ip_is_reachable": NA_REACHABILITY,
+        "primary_ip_reachability_note": "route selection only; run ark-node netcheck for TCP/HTTP/trust facts",
         "ip_addresses": ip_addresses,
         "ip_source": ip_source,
         "platform": platform_name,

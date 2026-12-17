@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.9.28",
+  "version": "2.9.29",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
@@ -53,7 +53,7 @@
     "schema": "ark.agent-instruction-sync.v1",
     "status": "available",
     "protocol_version": "v3-contract-1.1",
-    "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.13/manifest.json",
+    "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.14/manifest.json",
     "enforce": true,
     "preserve_markers": [
       "L1_ROLE",
@@ -83,9 +83,9 @@
       "required_markers": ["TIER1", "ARK_RULES", "L2_BASE", "L3_SYSTEM"],
       "required_readback": ["workspace_id", "agent_id", "runtime_id", "ruleset", "layer_version", "l2_sha256", "l3_sha256", "description", "onboarding_receipt"],
       "role_policies": {
-        "node-executor": {"repo_gate_required": true, "required_repos": ["ark-kb", "ark-node", "lstest", "burner"], "runtime_required": true, "service_capabilities_required": true},
-        "jinyiwei": {"repo_gate_required": true, "required_repos": ["ark-kb", "ark-node", "lstest", "burner"], "runtime_required": true, "service_capabilities_required": true},
-        "hardware-bench": {"repo_gate_required": true, "required_repos": ["ark-kb", "ark-node", "lstest", "burner"], "runtime_required": true, "service_capabilities_required": true},
+        "node-executor": {"repo_gate_required": true, "required_repos": ["ark-node", "lstest", "burner"], "runtime_required": true, "service_capabilities_required": true},
+        "jinyiwei": {"repo_gate_required": true, "required_repos": ["ark-node", "lstest", "burner"], "runtime_required": true, "service_capabilities_required": true},
+        "hardware-bench": {"repo_gate_required": true, "required_repos": ["ark-node", "lstest", "burner"], "runtime_required": true, "service_capabilities_required": true},
         "coordinator": {"repo_gate_required": false, "required_repos": [], "runtime_required": true, "service_capabilities_required": false},
         "knowledge-curator": {"repo_gate_required": true, "required_repos": ["ark-kb", "ark-node"], "runtime_required": true, "service_capabilities_required": true}
       },
@@ -645,9 +645,9 @@
           "runtime.identify",
           "node.agent.bind"
         ],
-        "detail": "创建/接入锦衣卫智能体只有一种正确方式：运行 ark-node agent ensure（幂等 find_or_create）。禁止用平台 UI 或 multica agent create/update 手写 instructions/description——手写产物不含规范标记块和层 SHA，会被 agent-sync 判为未接入。开工默认动作（强制，见步骤①）：首次、体系版本升级后、以及每次执行任务前，必须先在节点同步体系环境——确保工作区 repos（ark-kb/ark-node/lstest/burner）与当前 index pin 一致，缺失或落后则从 OSS 拉齐（ark-repo-sync.ps1，纯 PowerShell 无需 python；或 ark-node tarball/bundle）；环境与版本未对齐不得开始任务。环境就绪后再 agent ensure 拉取 index 契约和 agent-layers，渲染 TIER1/ARK_RULES/L2_BASE/L3_SYSTEM 规范块，create-or-update 平台 Agent，回读并写 ark.agent-onboarding.v1 回执。",
+        "detail": "创建/接入锦衣卫智能体只有一种正确方式：运行 ark-node agent ensure（幂等 find_or_create）。禁止用平台 UI 或 multica agent create/update 手写 instructions/description——手写产物不含规范标记块和层 SHA，会被 agent-sync 判为未接入。开工默认动作（强制，见步骤①）：首次、体系版本升级后、以及每次执行任务前，必须先在节点同步体系环境——确保普通节点工作区 repos（ark-node/lstest/burner）与当前 index pin 一致，缺失或落后则从 OSS 拉齐（ark-repo-sync.ps1，纯 PowerShell 无需 python；或 ark-node tarball/bundle）；普通节点不同步 ark-kb，知识查询只走 8091；环境与版本未对齐不得开始任务。环境就绪后再 agent ensure 拉取 index 契约和 agent-layers，渲染 TIER1/ARK_RULES/L2_BASE/L3_SYSTEM 规范块，create-or-update 平台 Agent，回读并写 ark.agent-onboarding.v1 回执。",
         "commands": [
-          "开工同步体系环境（强制；首次/体系版本升级后/每次任务前）：在节点运行 ark-repo-sync.ps1，从 OSS noahsark/repos/ 拉 ark-kb/ark-node/lstest/burner 的 .bundle 或 tarball，按对应版本 bundles.json 的 sha256 校验；纯 PowerShell，无需 python；使工作区 repos 与当前 index pin 一致；缺失或落后不得开始任务",
+          "开工同步体系环境（强制；首次/体系版本升级后/每次任务前）：在节点运行 ark-repo-sync.ps1，从 OSS noahsark/repos/ 拉 ark-node/lstest/burner 的 .bundle 或 tarball，按对应版本 bundles.json 的 sha256 校验；纯 PowerShell，无需 python；使普通节点工作区 repos 与当前 index pin 一致；普通节点不同步 ark-kb；缺失或落后不得开始任务",
           "取工具（节点未装 ark-node 2.9.26+ 时）：从 OSS noahsark/repos/ark-node/ 下载与当前 index 的 git.ark-node pin 一致的 ark-node tarball（ark-node-<commit>.tar.gz），按对应版本 bundles.json 记录的 sha256 校验后解压进入目录",
           "运行（唯一正确做法）：python -m ark_node agent ensure --workspace-id <ws> --agent-name <名> --role jinyiwei --node <node> --runtime-id <rt> --index-uri https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json --apply --create（已存在则去掉 --create）；节点无 python 时用 OSS 自包含包 self-onboard-win.zip 内的 python 运行",
           "回执/对齐校验：ark.agent-onboarding.v1 status=COMPLETE；markers 全 true、ruleset 与 index 版本一致、layer 版本一致、L2/L3 SHA 回读一致、repo_gate 非 STALE；任一未对齐不得开始任务"
@@ -1358,7 +1358,7 @@
           "kind": "service",
           "title": "Ark Storage Service（8090）",
           "status": "available",
-          "version": "1.7.3",
+          "version": "1.7.4",
           "roles": [
             "coordinator",
             "node-executor",
@@ -1377,7 +1377,7 @@
           "kind": "service",
           "title": "NoahsArk Knowledge Service（8091）",
           "status": "available",
-          "version": "1.9.11",
+          "version": "1.9.12",
           "roles": [
             "external-reader",
             "coordinator",

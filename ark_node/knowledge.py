@@ -22,15 +22,15 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
-from . import identity, runtime, util
+from . import identity, netcheck, runtime, task_gate, util
 
 PROTOCOL_VERSION = "2.0.0"
 MIN_CLIENT_VERSION = "2.0.0"
 CONTRACT_VERSION = "2.0.0"
 CLIENT_VERSION = "2.0.0"
 VENDORED_UPLOADER_FILENAME = "_upload_lstest_patch.py"
-VENDORED_UPLOADER_SHA256 = "edf7ea07314070d4a5035ee5ce90962bcd0b76bfc332fb4681eda53eee0a67b1"
-VENDORED_UPLOADER_SOURCE = "lstest@8c4b8849bf25967bc86db9113481a6d86aa330c6"
+VENDORED_UPLOADER_SHA256 = "ebe17cc95d8bcaf55c6301ab13087b1e9fc43bffe25c640c20d6c51e06e20ae8"
+VENDORED_UPLOADER_SOURCE = "ark-node@vendored-from-lstest-2026-12-17"
 DEFAULT_STORAGE_API = os.environ.get("ARK_STORAGE_API", "http://10.11.63.24:8090")
 DEFAULT_KNOWLEDGE_API = os.environ.get("ARK_KNOWLEDGE_API", "http://10.11.63.42:8091")
 
@@ -109,13 +109,58 @@ def capability(storage_api: str, knowledge_api: str, timeout: float = 15.0) -> d
     minimum = str(payload.get("min_client_version") or MIN_CLIENT_VERSION)
     if _version_tuple(protocol) < _version_tuple(MIN_CLIENT_VERSION) or _version_tuple(PROTOCOL_VERSION) < _version_tuple(minimum):
         raise KnowledgeError("CLIENT_UPGRADE_REQUIRED", f"客户端协议 {PROTOCOL_VERSION} 低于服务端最低要求 {minimum}", "capability", payload)
-    result = {"storage": payload, "browser": None}
+    result = {
+        "storage": payload,
+        "browser": None,
+        "source_kinds": payload.get("source_kinds") or [],
+        "knowledge_forms": payload.get("knowledge_forms") or [],
+        "source_kind_policy_version": payload.get("source_kind_policy_version") or "NA-POLICY-VERSION-NOT-PROVIDED",
+        "source_kind_unknown_policy": payload.get("source_kind_unknown_policy") or "NA-UNKNOWN",
+        "knowledge_form_unknown_policy": payload.get("knowledge_form_unknown_policy") or "NA-UNKNOWN",
+    }
+    knowledge_url = knowledge_api.rstrip("/") + "/v1/capabilities"
     try:
-        status, browser = _json_url(knowledge_url := knowledge_api.rstrip("/") + "/v1/capabilities", timeout)
-        if status < 400 and isinstance(browser, dict):
-            result["browser"] = browser
-    except KnowledgeError:
-        result["browser"] = {"ok": False, "reason": "8091 能力接口不可达，lifecycle 回读将标记 degraded"}
+        status, browser = _json_url(knowledge_url, timeout)
+    except KnowledgeError as exc:
+        raise KnowledgeError(
+            "BLOCKED_CAPABILITY_UNAVAILABLE",
+            f"8091 能力接口不可达：{knowledge_url}",
+            "capability",
+            {"url": knowledge_url},
+        ) from exc
+    if status >= 400 or not isinstance(browser, dict):
+        raise KnowledgeError(
+            "BLOCKED_CAPABILITY_UNAVAILABLE",
+            f"8091 能力响应不可用：status={status}",
+            "capability",
+            {"url": knowledge_url, "status": status},
+        )
+    browser_protocol = str(browser.get("knowledge_upload_protocol") or browser.get("protocol_version") or "")
+    browser_minimum = str(browser.get("min_client_version") or MIN_CLIENT_VERSION)
+    if not browser_protocol:
+        raise KnowledgeError(
+            "CLIENT_UPGRADE_REQUIRED",
+            "8091 未声明 knowledge_upload_protocol，禁止继续上传",
+            "capability",
+            {"url": knowledge_url, "payload": browser},
+        )
+    if _version_tuple(browser_protocol) < _version_tuple(MIN_CLIENT_VERSION) or _version_tuple(PROTOCOL_VERSION) < _version_tuple(browser_minimum):
+        raise KnowledgeError(
+            "CLIENT_UPGRADE_REQUIRED",
+            f"8091 协议 {browser_protocol} 低于客户端要求 {MIN_CLIENT_VERSION}，或客户端 {PROTOCOL_VERSION} 低于服务端最低要求 {browser_minimum}",
+            "capability",
+            {"url": knowledge_url, "payload": browser},
+        )
+    result["browser"] = browser
+    result["knowledge"] = {
+        "knowledge_upload_protocol": browser_protocol,
+        "min_client_version": browser_minimum,
+        "source_kinds": browser.get("source_kinds") or [],
+        "knowledge_forms": browser.get("knowledge_forms") or [],
+        "source_kind_policy_version": browser.get("source_kind_policy_version") or "NA-POLICY-VERSION-NOT-PROVIDED",
+        "node_auth": browser.get("node_auth") or {},
+        "role_actions": browser.get("role_actions") or {},
+    }
     return result
 
 
@@ -541,6 +586,10 @@ def _preflight_execution_evidence(args: argparse.Namespace, files: list[Path]) -
     if _effective_source_kind(args) != LSTEST_SOURCE_KIND:
         return None
     task_dir, run_dir = _resolve_evidence_run(args)
+    try:
+        task_report = task_gate.require_task(task_dir, require_lstest=True)
+    except task_gate.TaskGateError as exc:
+        raise KnowledgeError(exc.code, exc.detail, "task_gate", exc.as_dict()) from exc
     if not files:
         raise KnowledgeError("BLOCKED_LSTEST_GATE", "execution-evidence 至少需要一个运行产物 --file", "lstest_gate")
     for path in files:
@@ -556,6 +605,7 @@ def _preflight_execution_evidence(args: argparse.Namespace, files: list[Path]) -
     gate_problems, gate_payload = _gate_record_problems(task_dir, run_dir)
     report: dict[str, Any] = {
         "ok": False,
+        "task_gate": task_report,
         "task_dir": str(task_dir),
         "run_dir": str(run_dir),
         "task_id": task_dir.name,
@@ -621,6 +671,17 @@ def _preflight_execution_evidence(args: argparse.Namespace, files: list[Path]) -
     return report
 
 
+def _is_contract_stale(detail: str) -> bool:
+    stale_codes = (
+        "knowledge_client_update_required", "knowledge_upload_path_retired",
+        "proposal_deprecated", "promotion_state_api_retired",
+        "review_decision_api_retired",
+    )
+    return any(code in detail for code in stale_codes) or any(
+        f"[{status} " in detail for status in ("426", "409", "410")
+    )
+
+
 def upload(args: argparse.Namespace) -> dict[str, Any]:
     """执行一次 batch/seal 上传，并回读 job；返回机器可读回执。"""
     topic, subject_key = _validate_upload_identity(args)
@@ -639,6 +700,19 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     declared_ip = str(getattr(args, "ip", None) or identity_info.get("primary_ip") or NA_IP).strip() or NA_IP
     knowledge_api = str(getattr(args, "knowledge_api", None) or DEFAULT_KNOWLEDGE_API).rstrip("/")
     dry_run = bool(getattr(args, "dry_run", False))
+    network_receipt = None
+    if not dry_run and not getattr(args, "skip_capability_check", False):
+        try:
+            network_receipt = netcheck.assert_ready(
+                netcheck.check(
+                    storage_api=storage_api,
+                    knowledge_api=knowledge_api,
+                    timeout=min(3.0, float(getattr(args, "timeout", 20.0))),
+                    services=("storage", "knowledge"),
+                )
+            )
+        except netcheck.NetcheckError as exc:
+            raise KnowledgeError(exc.code, exc.detail, "netcheck", exc.result) from exc
     knowledge_token = "" if dry_run else _knowledge_token(args)
     runtime_receipt = None if dry_run else _runtime_receipt()
     capability_receipt = None
@@ -656,6 +730,10 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         ("--subject-key", subject_key), ("--agent-id", getattr(args, "agent_id", "") or ""),
         ("--session-id", getattr(args, "session_id", "") or ""), ("--actor-type", getattr(args, "actor_type", "") or ""),
         ("--ip", declared_ip), ("--source-kind", getattr(args, "source_kind", None) or NA_SOURCE_KIND),
+        ("--knowledge-form", getattr(args, "knowledge_form", "") or "generic"),
+        ("--sensitivity", getattr(args, "sensitivity", "") or "internal"),
+        ("--language", getattr(args, "language", "") or "zh-CN"),
+        ("--declared-verification", getattr(args, "declared_verification", "") or "to-validate"),
         ("--base-commit", getattr(args, "base_commit", "") or ""), ("--base-version", getattr(args, "base_version", "") or ""),
         ("--checks", checks), ("--log-sample", getattr(args, "log_sample", "") or ""),
         ("--log-sample-note", getattr(args, "log_sample_note", "") or ""), ("--source-ref", getattr(args, "source_ref", "") or ""),
@@ -664,6 +742,8 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     token = str(getattr(args, "token", "") or os.environ.get("ARK_STORAGE_TOKEN") or "").strip()
     if token:
         mappings.append(("--token", token))
+    if getattr(args, "allow_sensitive", False):
+        cmd.append("--allow-sensitive")
     for flag, value in mappings:
         if value == "":
             continue
@@ -685,7 +765,15 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         except OSError:
             pass
     if rc != 0:
-        raise KnowledgeError("UPLOAD_FAILED", util.redact((stderr or stdout).strip())[:1500], "upload")
+        detail = util.redact((stderr or stdout).strip())
+        if _is_contract_stale(detail):
+            raise KnowledgeError(
+                "BLOCKED_CONTRACT_UPDATE_REQUIRED",
+                "服务端拒绝旧协议或旧路径：先同步最新 OSS 体系，只重试一次；仍失败即停止。原始错误：" + detail[:1200],
+                "contract",
+                {"raw": detail[:2000]},
+            )
+        raise KnowledgeError("UPLOAD_FAILED", detail[:1500], "upload")
     receipt = _parse_upload_output(stdout, stderr)
     result: dict[str, Any] = {
         "ok": True,
@@ -701,6 +789,7 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         "protocol_version": PROTOCOL_VERSION,
         "uploader": str(uploader),
         "runtime": runtime_receipt,
+        "network": network_receipt,
         "capability": capability_receipt,
         "lstest_gate": lstest_gate,
         **{key: receipt.get(key) for key in ("group_id", "group_key", "workspace", "task_id", "topic", "node_scope", "batch_id", "trace_id", "snapshot_id", "snapshot_sha256", "file_count", "total_bytes", "changes", "blobs", "manifest")},

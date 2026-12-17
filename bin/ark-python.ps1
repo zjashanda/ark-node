@@ -20,9 +20,43 @@ try {
 
 function Get-RuntimeRoot {
     if ($env:ARK_RUNTIME_ROOT) { return [IO.Path]::GetFullPath($env:ARK_RUNTIME_ROOT) }
-    if ($env:OS -eq 'Windows_NT') { return 'D:\zhsh\workspace\runtime' }
-    if ($env:HOME) { return (Join-Path $env:HOME 'workspace/runtime') }
-    return '/home/zhsh/workspace/runtime'
+    $pointers = @()
+    if ($env:ARK_RUNTIME_CURRENT) { $pointers += $env:ARK_RUNTIME_CURRENT }
+    if ($env:ARK_NODE_HOME) { $pointers += (Join-Path $env:ARK_NODE_HOME 'runtime-current.json') }
+    if ($env:HOME) { $pointers += (Join-Path $env:HOME '.config/ark/runtime-current.json') }
+    foreach ($pointer in $pointers) {
+        if ($pointer -and (Test-Path -LiteralPath $pointer -PathType Leaf)) {
+            try {
+                $data = Get-Content -LiteralPath $pointer -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($data.runtime_root) { return [IO.Path]::GetFullPath([string]$data.runtime_root) }
+                if ($data.root) { return [IO.Path]::GetFullPath([string]$data.root) }
+                return [IO.Path]::GetFullPath((Split-Path -Parent $pointer))
+            } catch { }
+        }
+    }
+    $candidates = @()
+    if ($env:ARK_WORKSPACE_ROOT) { $candidates += (Join-Path $env:ARK_WORKSPACE_ROOT 'runtime') }
+    $cursor = (Get-Location).Path
+    while ($true) {
+        $candidates += (Join-Path $cursor 'runtime')
+        $parent = Split-Path -Parent $cursor
+        if (-not $parent -or $parent -eq $cursor) { break }
+        $cursor = $parent
+    }
+    $repoParent = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+    if ($repoParent) { $candidates += (Join-Path $repoParent 'runtime') }
+    if ($env:HOME) { $candidates += (Join-Path $env:HOME 'workspace/runtime') }
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath (Join-Path $candidate 'current.json') -PathType Leaf) { return [IO.Path]::GetFullPath($candidate) }
+    }
+    if ($env:OS -eq 'Windows_NT') {
+        $legacy = 'D:\zhsh\workspace\runtime'
+        if (Test-Path -LiteralPath (Join-Path $legacy 'current.json') -PathType Leaf) { return $legacy }
+    } elseif (Test-Path -LiteralPath '/home/zhsh/workspace/runtime/current.json' -PathType Leaf) {
+        return '/home/zhsh/workspace/runtime'
+    }
+    if ($env:HOME) { return [IO.Path]::GetFullPath((Join-Path $env:HOME 'workspace/runtime')) }
+    return 'D:\zhsh\workspace\runtime'
 }
 
 $runtimeRoot = Get-RuntimeRoot
@@ -53,26 +87,10 @@ if ($env:PYTHONPATH) { $pathParts += $env:PYTHONPATH }
 $env:PYTHONPATH = $pathParts -join ';'
 
 if ($Arguments.Count -eq 1 -and $Arguments[0] -eq '--check') {
-    $version = (& $python --version 2>&1 | Out-String).Trim()
-    $importCode = 'import ark_node'
-    if (Test-Path -LiteralPath (Join-Path $repoParent 'lstest') -PathType Container) { $importCode += '; import lstest.scripts' }
-    $importOutput = (& $python -c $importCode 2>&1 | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0) {
-        [pscustomobject]@{ ok = $false; code = 'RUNTIME_VERIFY_FAILED'; detail = $importOutput; platform = 'windows'; python_version = $version; runtime_version = $current.runtime_version; venv = $current.venv; source = $(if ($current.source) { $current.source } else { 'NA-RUNTIME-NOT-READY' }); import_checks = 'FAILED' } | ConvertTo-Json -Compress
-        exit 1
-    }
-    $pipOutput = (& $python -m pip check 2>&1 | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0) {
-        [pscustomobject]@{ ok = $false; code = 'RUNTIME_LOCK_MISMATCH'; detail = $pipOutput; platform = 'windows'; python_version = $version; runtime_version = $current.runtime_version; venv = $current.venv; source = $(if ($current.source) { $current.source } else { 'NA-RUNTIME-NOT-READY' }); import_checks = 'OK' } | ConvertTo-Json -Compress
-        exit 1
-    }
-    [pscustomobject]@{
-        ok = $true; code = 'OK'; platform = 'windows'; arch = $env:PROCESSOR_ARCHITECTURE
-        python = $python; python_version = $version; runtime_version = $current.runtime_version
-        venv = $current.venv; source = $current.source; lock_sha256 = $current.lock_sha256
-        requirements_sha256 = $current.requirements_sha256; import_checks = 'OK'; pip_check = 'OK'
-    } | ConvertTo-Json -Compress
-    exit 0
+    # 单一校验入口：runtime check 同时覆盖 Python、锁、依赖导入、TTS 包数据和配置。
+    $env:ARK_RUNTIME_ROOT = $runtimeRoot
+    & $python -m ark_node runtime check
+    exit $LASTEXITCODE
 }
 
 $env:VIRTUAL_ENV = [string]$current.venv

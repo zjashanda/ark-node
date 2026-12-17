@@ -146,6 +146,7 @@ class EnsureTestBase(unittest.TestCase):
             "--index-uri",
             str(self.index),
             "--skip-repos",
+            "--skip-workspace-sync",
             "--multica-bin",
             "multica",
             "--timeout",
@@ -183,6 +184,30 @@ class EnsureTestBase(unittest.TestCase):
 
 
 class EnsureFlowTest(EnsureTestBase):
+    def test_workspace_sync_defaults_to_workspace_repos_root(self) -> None:
+        args = self.args()
+        args.skip_repos = False
+        args.skip_workspace_sync = False
+        args.repos_root = None
+        policy = agent_ensure._role_policy(args, ENSURE)
+        report = {"ok": True, "repos": {}}
+        with mock.patch.object(agent_ensure.util, "workspace_root", return_value=self.root), mock.patch.object(
+            agent_ensure.workspace_sync, "sync_many", return_value=report
+        ) as sync:
+            result = agent_ensure._sync_workspace(args, policy)
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(sync.call_args.kwargs["repos_root"], (self.root / "repos").resolve())
+
+    def test_apply_blocks_when_workspace_sync_fails(self) -> None:
+        args = self.args(apply=True)
+        args.skip_workspace_sync = False
+        args.repos_root = str(self.root / "repos")
+        report = {"ok": False, "code": "BLOCKED_WORKSPACE_SYNC", "repos": {}}
+        with mock.patch.object(agent_ensure.workspace_sync, "sync_many", return_value=report):
+            code, payload = self.run_ensure(args)
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["error"]["code"], "BLOCKED_WORKSPACE_SYNC")
+
     def test_existing_unchanged_returns_complete(self) -> None:
         agent = {
             "id": "ag",

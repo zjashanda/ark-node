@@ -246,6 +246,16 @@ def home_dir() -> Path:
     return Path(os.environ.get("ARK_NODE_HOME") or (Path.home() / ".config" / "ark")).expanduser()
 
 
+def workspace_root() -> Path:
+    """节点统一工作区根目录；跨平台可由 ARK_WORKSPACE_ROOT 覆盖。"""
+    raw = os.environ.get("ARK_WORKSPACE_ROOT")
+    if raw:
+        return Path(raw).expanduser().resolve()
+    if is_windows():
+        return Path(r"D:\zhsh\workspace").resolve()
+    return Path("/home/zhsh/workspace").resolve()
+
+
 def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 

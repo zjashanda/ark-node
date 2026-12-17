@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from . import agent_sync, context as context_mod, util
+from . import agent_sync, context as context_mod, netcheck, util, workspace_sync
 
 SCHEMA_RECEIPT = "ark.agent-onboarding.v1"
 CORE_MARKERS = ("TIER1", "ARK_RULES", "L2_BASE", "L3_SYSTEM")
@@ -280,9 +280,39 @@ def _role_policy(args: argparse.Namespace, contract: dict[str, Any], agent: dict
 
 def _apply_role_gate(args: argparse.Namespace, index: dict[str, Any], contract: dict[str, Any], agent: dict[str, Any] | None = None) -> dict[str, Any]:
     policy = _role_policy(args, contract, agent)
-    if policy.get("repo_gate_required") and not getattr(args, "skip_repos", False) and not _arg(args, "repos_root"):
-        raise EnsureError("BLOCKED_STALE_REPO", "role requires --repos-root or --skip-repos", stage="repo_gate", target=policy["role"])
     return policy
+
+
+def _sync_workspace(args: argparse.Namespace, policy: dict[str, Any]) -> dict[str, Any]:
+    """接入时把节点工作区仓库恢复为 OSS 最新包。"""
+    if not policy.get("repo_gate_required"):
+        report = {"schema": "ark.workspace-sync.v1", "status": "NA-ROLE-NOT-REQUIRES-REPOS", "ok": None, "repos": {}}
+        setattr(args, "_workspace_sync_report", report)
+        return report
+    if getattr(args, "skip_workspace_sync", False):
+        report = {"schema": "ark.workspace-sync.v1", "status": "SKIPPED_BY_FLAG", "ok": None, "repos": {}}
+        setattr(args, "_workspace_sync_report", report)
+        return report
+    raw_names = policy.get("required_repos") or getattr(args, "required_repos", "") or "ark-node,lstest,burner"
+    names = raw_names.split(",") if isinstance(raw_names, str) else list(raw_names)
+    raw_root = _arg(args, "repos_root")
+    repos_root = Path(raw_root).expanduser().resolve() if raw_root else (util.workspace_root() / "repos").resolve()
+    report = workspace_sync.sync_many(
+        [str(name) for name in names],
+        repos_root=repos_root,
+        timeout=float(getattr(args, "workspace_sync_timeout", 180.0)),
+        apply=bool(getattr(args, "apply", False)),
+    )
+    report["status"] = "PASS" if report.get("ok") else "BLOCKED"
+    setattr(args, "_workspace_sync_report", report)
+    if getattr(args, "apply", False) and not report.get("ok"):
+        raise EnsureError(
+            "BLOCKED_WORKSPACE_SYNC",
+            "OSS 工作区同步未通过：" + str(report.get("code") or "BLOCKED_WORKSPACE_SYNC"),
+            stage="workspace_sync",
+            target=str(repos_root),
+        )
+    return report
 
 
 def _capability_get(url: str, expected_protocol: str, timeout: float) -> dict[str, Any]:
@@ -522,7 +552,9 @@ def _receipt(
         },
         "repo_gate": gate.get("scope"),
         "repos": gate.get("repos", {}),
+        "workspace_sync": getattr(args, "_workspace_sync_report", {"status": "NA-NOT-RUN", "ok": None}),
         "capabilities": capabilities or {"status": "NA-NOT-PROBED"},
+        "network": ctx.get("network") or {"status": "NA-NETCHECK-NOT-RUN"},
         "blockers": list(blockers or []),
         "started_at": util.now_display(),
         "finished_at": util.now_display(),
@@ -581,6 +613,7 @@ def _ensure_platform(
     version = str(index.get("version") or "")
     required = contract["required_markers"]
     policy = _apply_role_gate(args, index, contract)
+    _sync_workspace(args, policy)
     gate = agent_sync.platform_repo_gate(args, index)
     capabilities = check_service_capabilities(args, contract)
     apply = getattr(args, "apply", False) is True
@@ -763,7 +796,7 @@ def _local_namespace(args: argparse.Namespace, ctx: dict[str, Any]) -> argparse.
         local_platform=getattr(args, "local_platform", None),
         repos_root=_arg(args, "repos_root") or "repos",
         skip_repos=getattr(args, "skip_repos", False) is True,
-        required_repos=getattr(args, "required_repos", "ark-kb,ark-node,lstest,burner"),
+        required_repos=getattr(args, "required_repos", "ark-node,lstest,burner"),
         receipt_dir=getattr(args, "receipt_dir", None),
         backup_dir=getattr(args, "backup_dir", None),
         skip_receipt=True,
@@ -784,6 +817,7 @@ def _ensure_local(
         raise EnsureError(
             "BLOCKED_CONTEXT_MISSING", "--agent-dir is required for local ensure", stage="preflight"
         )
+    _sync_workspace(args, _role_policy(args, contract))
     gate = {"scope": "LOCAL", "repos": {}, "blockers": []}
     if getattr(args, "apply", False) is not True:
         receipt = _receipt(
@@ -850,6 +884,8 @@ def _fail(args: argparse.Namespace, exc: BaseException, started_at: str) -> int:
             "local_workspace": ctx.get("local_workspace"),
             "readback": {"valid": False},
             "capabilities": {"status": "NA-NOT-PROBED"},
+            "network": getattr(exc, "network", None) or {"status": "NA-NETCHECK-NOT-RUN"},
+            "workspace_sync": getattr(args, "_workspace_sync_report", {"status": "NA-NOT-RUN", "ok": None}),
             "blockers": [error],
             "errors": [error["code"]],
             "error": error,
@@ -878,6 +914,24 @@ def run(args: argparse.Namespace) -> int:
         index = agent_sync.load_index(index_uri, args.timeout)
         contract = load_contract(index)
         layers = agent_sync.load_layers(index_uri, contract["sync"], args.timeout, args.retries)
+        network = netcheck.check(
+            storage_api=_arg(args, "storage_url") or None,
+            knowledge_api=_arg(args, "knowledge_url") or None,
+            timeout=min(3.0, float(args.timeout)),
+            services=("storage", "knowledge"),
+        )
+        try:
+            netcheck.assert_ready(network)
+        except netcheck.NetcheckError as exc:
+            failure = EnsureError(
+                exc.code,
+                exc.detail,
+                stage="netcheck",
+                target=_arg(args, "node") or None,
+            )
+            failure.network = exc.result
+            raise failure from exc
+        ctx = {**ctx, "network": network}
         if ctx["context_kind"] == "local_session":
             return _ensure_local(args, ctx, index, contract, layers)
         return _ensure_platform(args, ctx, index, contract, layers)

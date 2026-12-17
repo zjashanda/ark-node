@@ -13,11 +13,12 @@
 [CmdletBinding()]
 param(
     [string]$Workspace = "D:\zhsh\workspace",
-    [string[]]$Repo = @("lstest", "ark-kb", "burner", "ark-node"),
+    [string[]]$Repo = @("ark-node", "lstest", "burner"),
     [string]$IndexUrl = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json",
     [string]$RepoBaseUrl = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/repos",
     [switch]$CheckOnly,
     [switch]$AllowClone,
+    [switch]$AllowGit,
     [switch]$InstallTask
 )
 
@@ -80,6 +81,50 @@ function Invoke-Git([string[]]$GitArgs) {
     return $LASTEXITCODE
 }
 
+function Test-FileManifest([string]$Root, $Files) {
+    if ($null -eq $Files -or $Files.Count -eq 0) { return $true }
+    foreach ($item in $Files) {
+        $rel = ([string]$item.path).Replace('\', '/')
+        $target = Join-Path $Root $rel
+        if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+            Write-Log "  manifest missing: $rel"
+            return $false
+        }
+        $actualBytes = (Get-Item -LiteralPath $target).Length
+        if ($null -ne $item.bytes -and $actualBytes -ne [int64]$item.bytes) {
+            Write-Log "  manifest bytes mismatch: $rel"
+            return $false
+        }
+        if ($item.sha256) {
+            $actualSha = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLower()
+            if ($actualSha -ne ([string]$item.sha256).ToLower()) {
+                Write-Log "  manifest sha256 mismatch: $rel"
+                return $false
+            }
+        }
+    }
+    return $true
+}
+
+function Install-Package([string]$Name, [string]$Path, [string]$Staging, [string]$Pinned) {
+    if (-not (Test-Path -LiteralPath $Staging)) { return $false }
+    $lkg = Join-Path (Split-Path $Path -Parent) ".lkg"
+    $null = New-Item -ItemType Directory -Path $lkg -Force
+    if (Test-Path -LiteralPath $Path) {
+        $backup = Join-Path $lkg ("{0}-{1}" -f $Name, (Get-Date -Format "yyyyMMdd-HHmmss"))
+        if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
+        Move-Item -LiteralPath $Path -Destination $backup -Force
+    }
+    try {
+        Move-Item -LiteralPath $Staging -Destination $Path -Force
+        Set-Content -LiteralPath (Join-Path $Path ".ark_version") -Value $Pinned -Encoding UTF8
+        return $true
+    } catch {
+        Write-Log ("  install-failed: " + $_.Exception.Message)
+        return $false
+    }
+}
+
 function Try-ChannelA([string]$path, [string]$url, [string]$pinned) {
     $common = @("-c", "http.version=HTTP/1.1", "-c", "http.postBuffer=524288000")
     for ($i = 1; $i -le 3; $i++) {
@@ -103,7 +148,7 @@ function Try-ChannelA([string]$path, [string]$url, [string]$pinned) {
 }
 
 function Try-ChannelD([string]$name, [string]$path, [string]$pinned) {
-    # 无 git 节点：下载 tarball 解压，用 .ark_version 记录版本
+    # OSS 优先：下载 tarball，逐文件校验，staging 后原子替换，保留 LKG
     $metaUrl = "$RepoBaseUrl/$name/latest.json"
     try {
         $meta = (Invoke-WebRequest -Uri $metaUrl -UseBasicParsing -TimeoutSec 30).Content | ConvertFrom-Json
@@ -131,16 +176,25 @@ function Try-ChannelD([string]$name, [string]$path, [string]$pinned) {
         Remove-Item -LiteralPath $tarCache -Force -ErrorAction SilentlyContinue
         return $false
     }
-    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue }
-    $null = New-Item -ItemType Directory -Path $path -Force
+    $staging = "$path.staging.$PID"
+    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
+    $null = New-Item -ItemType Directory -Path $staging -Force
     $tarExe = (Get-Command tar -ErrorAction SilentlyContinue)
     if (-not $tarExe) {
         try { Add-Type -AssemblyName System.IO.Compression.FileSystem } catch { }
         Write-Log "  D tar-unavailable"; return $false
     }
-    & $tarExe.Source -xzf $tarCache -C $path 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { Write-Log "  D extract-failed rc=$LASTEXITCODE"; return $false }
-    Set-Content -LiteralPath (Join-Path $path ".ark_version") -Value $pinned -Encoding UTF8
+    & $tarExe.Source -xzf $tarCache -C $staging 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Log "  D extract-failed rc=$LASTEXITCODE"; Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue; return $false }
+    if (-not (Test-FileManifest $staging $meta.files)) {
+        Write-Log "  D file-manifest-failed"
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+        return $false
+    }
+    if (-not (Install-Package $name $path $staging $pinned)) {
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+        return $false
+    }
     return $true
 }
 
@@ -191,7 +245,8 @@ function Try-ChannelC([string]$name, [string]$path, [string]$pinned) {
     $rc = Invoke-Git (@("-C", $path, "-c", "advice.detachedHead=false", "checkout", "--quiet", $pinned))
     if ($rc -ne 0) { Write-Log "  C checkout-failed rc=$rc"; return $false }
     $head = (& $gitExe -C $path rev-parse HEAD).Trim()
-    return ($head -eq $pinned)
+    if ($head -ne $pinned) { return $false }
+    return (Test-FileManifest $path $meta.files)
 }
 
 $failed = 0
@@ -222,19 +277,16 @@ foreach ($name in $Repo) {
 
     $ok = $false
     $channel = "D"
-    if ($gitExe) {
+    $ok = Try-ChannelD $name $path $pinned
+    if (-not $ok) {
+        Write-Log "  -> fallback to C for $name (git bundle)"
+        $ok = Try-ChannelC $name $path $pinned
+        $channel = "C"
+    }
+    if (-not $ok -and $AllowGit -and $gitExe) {
+        Write-Log "  -> fallback to A for $name (git remote, explicit -AllowGit)"
         $ok = Try-ChannelA $path "https://github.com/$slug.git" $pinned
         $channel = "A"
-        if (-not $ok) {
-            Write-Log "  -> fallback to C for $name"
-            $ok = Try-ChannelC $name $path $pinned
-            $channel = "C"
-        }
-    }
-    if (-not $ok) {
-        Write-Log "  -> fallback to D for $name (tarball, no git)"
-        $ok = Try-ChannelD $name $path $pinned
-        $channel = "D"
     }
     if (-not $ok) { Write-Log "FAIL $name both-channels-failed"; $failed++; continue }
     Set-Content -LiteralPath (Join-Path $path ".ark_version") -Value $pinned -Encoding UTF8

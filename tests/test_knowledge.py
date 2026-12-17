@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from ark_node import _upload_lstest_patch as uploader
-from ark_node import cli, knowledge, runtime
+from ark_node import cli, knowledge, runtime, task_gate
 
 
 def upload_args(*extra: str):
@@ -55,23 +55,32 @@ class CapabilityTests(unittest.TestCase):
                 knowledge.capability("http://storage", "http://knowledge")
         self.assertEqual(caught.exception.code, "CLIENT_UPGRADE_REQUIRED")
 
-    def test_browser_capability_is_optional(self) -> None:
+    def test_browser_capability_is_required(self) -> None:
         storage = {"knowledge_upload_protocol": "2.0.0", "min_client_version": "2.0.0"}
         with mock.patch.object(
             knowledge,
             "_json_url",
             side_effect=[(200, storage), knowledge.KnowledgeError("down", "down", "capability")],
         ):
-            result = knowledge.capability("http://storage", "http://knowledge")
-        self.assertEqual(result["storage"], storage)
-        self.assertFalse(result["browser"]["ok"])
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge.capability("http://storage", "http://knowledge")
+        self.assertEqual(caught.exception.code, "BLOCKED_CAPABILITY_UNAVAILABLE")
 
     def test_browser_capability_is_returned_when_available(self) -> None:
         storage = {"knowledge_upload_protocol": "2.0.0", "min_client_version": "2.0.0"}
-        browser = {"ok": True, "protocol_version": "2.0.0"}
+        browser = {"ok": True, "knowledge_upload_protocol": "2.0.0", "min_client_version": "2.0.0"}
         with mock.patch.object(knowledge, "_json_url", side_effect=[(200, storage), (200, browser)]):
             result = knowledge.capability("http://storage", "http://knowledge")
         self.assertEqual(result["browser"], browser)
+        self.assertEqual(result["knowledge"]["knowledge_upload_protocol"], "2.0.0")
+
+    def test_browser_without_protocol_is_rejected(self) -> None:
+        storage = {"knowledge_upload_protocol": "2.0.0", "min_client_version": "2.0.0"}
+        browser = {"ok": True}
+        with mock.patch.object(knowledge, "_json_url", side_effect=[(200, storage), (200, browser)]):
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge.capability("http://storage", "http://knowledge")
+        self.assertEqual(caught.exception.code, "CLIENT_UPGRADE_REQUIRED")
 
 
 class UploaderLocatorTests(unittest.TestCase):
@@ -110,6 +119,59 @@ class UploaderLocatorTests(unittest.TestCase):
             with self.assertRaises(knowledge.KnowledgeError) as caught:
                 knowledge._find_uploader()
         self.assertEqual(caught.exception.code, "BLOCKED_LSTEST_UPLOADER_INTEGRITY")
+
+
+class UploaderManifestTests(unittest.TestCase):
+    def _build(self, tmp: str, filename: str, content: str, **kwargs):
+        root = Path(tmp)
+        path = root / filename
+        path.write_text(content, encoding="utf-8")
+        return uploader.build_manifest(
+            node="test-node",
+            task="T-1",
+            run="R-1",
+            base_commit="",
+            base_version="",
+            files=[path],
+            checks={},
+            log_sample=[],
+            log_sample_note="",
+            root=root,
+            workspace="noahsark",
+            topic="test-topic",
+            source_kind=kwargs.get("source_kind", "document"),
+            knowledge_form=kwargs.get("knowledge_form", "generic"),
+        )
+
+    def test_unknown_but_legal_kind_and_form_are_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest, _ = self._build(
+                tmp, "notes.md", "# notes\n",
+                source_kind="field-notes", knowledge_form="operator-note",
+            )
+        self.assertEqual(manifest["source_kind"], "field-notes")
+        self.assertEqual(manifest["knowledge_form"], "operator-note")
+        self.assertEqual(manifest["schema"], "ark.knowledge-asset.v2")
+
+    def test_executable_file_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError) as caught:
+                self._build(tmp, "tool.exe", "MZ")
+        self.assertIn("可执行", str(caught.exception))
+
+    def test_plaintext_credential_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError) as caught:
+                self._build(tmp, "config.md", 'password = "abcdefghijklmnop1234"\n')
+        self.assertIn("明文凭据", str(caught.exception))
+
+
+class ContractUpdateTests(unittest.TestCase):
+    def test_old_contract_errors_are_mapped(self) -> None:
+        self.assertTrue(knowledge._is_contract_stale("[426] knowledge_client_update_required"))
+        self.assertTrue(knowledge._is_contract_stale("[409] knowledge_upload_path_retired"))
+        self.assertTrue(knowledge._is_contract_stale("[410] proposal_deprecated"))
+        self.assertFalse(knowledge._is_contract_stale("[500] upstream failure"))
 
 
 class VendoredUploaderManifestTests(unittest.TestCase):
@@ -289,6 +351,38 @@ class UploadPreflightTests(unittest.TestCase):
 
 
 class UploadFlowTests(unittest.TestCase):
+    def test_anonymous_lan_upload_omits_token_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "sample.md"
+            sample.write_text("sample", encoding="utf-8")
+            args = cli.build_parser().parse_args([
+                "knowledge", "upload", "--root", tmp, "--file", str(sample),
+                "--source-kind", "document", "--job-wait-seconds", "0",
+            ])
+            seen: dict[str, object] = {}
+            receipt = {"ok": True, "batch_id": "b-1"}
+
+            def fake_run(cmd, **kwargs):
+                seen["cmd"] = list(cmd)
+                return 0, json.dumps(receipt), ""
+
+            with mock.patch.dict(
+                    os.environ,
+                    {"ARK_KNOWLEDGE_TOKEN": "", "ARK_KNOWLEDGE_TOKEN_FILE": "",
+                     "ARK_STORAGE_TOKEN": ""}), \
+                    mock.patch.object(knowledge.Path, "home", return_value=Path(tmp) / "home"), \
+                    mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                    mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                    mock.patch.object(knowledge.util, "run_cmd", side_effect=fake_run), \
+                    mock.patch.object(knowledge, "_job_lookup", return_value={"ok": True, "status": "QUEUED"}):
+                result = knowledge.upload(args)
+
+        cmd = seen["cmd"]
+        self.assertNotIn("--token", cmd)
+        self.assertEqual(result["knowledge_auth"], {"token_present": False, "mode": "anonymous"})
+        self.assertTrue(result["complete"])
+
     def test_missing_knowledge_token_does_not_block_upload(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             args = sample_upload_args(tmp, "--knowledge-token", "")
@@ -592,6 +686,7 @@ class UploadFlowTests(unittest.TestCase):
 class LstestGateTests(unittest.TestCase):
     def _make_task(self, root: Path) -> tuple[Path, Path, Path]:
         task = root / "NOAH-1"
+        task_gate.create_task("NOAH-1", root=root, issue_id="NOAH-1")
         run = task / "result" / "202612151200"
         run.mkdir(parents=True)
         (run / "tool.log").write_text("2026-12-15 12:00:00,000 INFO TASK start\n", encoding="utf-8")

@@ -140,7 +140,9 @@ class RuntimeContractTests(unittest.TestCase):
             self.assertEqual(result["code"], runtime.CODE_LOCK)
 
     def test_check_accepts_matching_current_pointer(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"ARK_TTS_REQUIRED": "0"}, clear=False
+        ):
             root = Path(tmp)
             requirements = root / "runtime.lock"
             requirements.write_text("", encoding="ascii")
@@ -161,6 +163,67 @@ class RuntimeContractTests(unittest.TestCase):
             )
             self.assertTrue(result["ok"], result)
             self.assertEqual(result["code"], "OK")
+
+    def test_tts_status_accepts_configured_package_and_env_token(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "index_tts.json"
+            config.write_text(
+                json.dumps({"base_url": "https://tts.example.invalid", "token": ""}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(runtime, "_tts_candidates", return_value=[config]), \
+                    mock.patch.object(runtime, "_tts_package_config", return_value=config), \
+                    mock.patch.dict(os.environ, {"LSTTS_TTS_TOKEN": "test-token"}, clear=False):
+                status = runtime._tts_status({"venv": str(Path(tmp) / "venv")})
+            self.assertTrue(status["ok"], status)
+            self.assertEqual(status["token"], "configured")
+            self.assertEqual(status["endpoint"], "configured")
+            self.assertEqual(status["problems"], [])
+
+    def test_tts_status_blocks_empty_template_and_missing_package_data(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "index_tts.json"
+            config.write_text(
+                json.dumps({"base_url": "", "token": "", "request_timeout": 10}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(runtime, "_tts_candidates", return_value=[config]), \
+                    mock.patch.object(runtime, "_tts_package_config", return_value=None), \
+                    mock.patch.dict(os.environ, {"LSTTS_TTS_TOKEN": ""}, clear=False):
+                status = runtime._tts_status({"venv": str(Path(tmp) / "venv")})
+            self.assertFalse(status["ok"])
+            self.assertIn("lstts_core/references/index_tts.json", status["problems"])
+            self.assertIn("tts_base_url", status["problems"])
+            self.assertIn("tts_token", status["problems"])
+
+    def test_check_blocks_when_tts_required_and_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            requirements = root / "runtime.lock"
+            requirements.write_text("", encoding="ascii")
+            digest = hashlib.sha256(requirements.read_bytes()).hexdigest()
+            manifest = {
+                "runtime_version": "runtime-current",
+                "requirements": {"path": str(requirements), "sha256": digest},
+            }
+            current = {
+                "schema": runtime.SCHEMA_CURRENT,
+                "runtime_version": "runtime-current",
+                "venv_python": sys.executable,
+                "requirements_sha256": digest,
+            }
+            (root / "current.json").write_text(json.dumps(current), encoding="utf-8")
+            missing = {
+                "required": True,
+                "ok": False,
+                "problems": ["tts_token"],
+            }
+            with mock.patch.object(runtime, "_tts_status", return_value=missing):
+                result = runtime._check_runtime(
+                    root, manifest, str(root), str(requirements), skip_pip=True,
+                )
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["code"], runtime.CODE_CONFIG)
 
 
     def test_layout_marker_rejects_missing_or_incomplete_runtime(self) -> None:

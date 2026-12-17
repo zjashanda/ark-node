@@ -1,8 +1,9 @@
 #!/bin/sh
-# NoahsArk 仓库同步与版本门禁（Linux 节点，A→C 双通道）
+# NoahsArk 仓库同步与版本门禁（Linux 节点，OSS→bundle→git）
 #
-# A：git clone/fetch + checkout 锚定 commit（重试 3 次）
-# C：A 失败时从 OSS 下载完整 bundle，校验 sha256 后 git clone 本地
+# D：OSS tarball 优先，校验 tarball 与逐文件 bytes/sha256，staging 后替换
+# C：D 失败时下载 git bundle，校验 sha256 后 clone
+# A：仅 ARK_ALLOW_GIT=1 时作为最后兜底，不在日常同步使用
 #
 # 用法：
 #   sh ark-repo-sync.sh                  # 同步默认仓库
@@ -34,7 +35,7 @@ for arg in "$@"; do
         *) REPOS="$REPOS $arg" ;;
     esac
 done
-[ -z "$REPOS" ] && REPOS="lstest ark-kb burner ark-node"
+[ -z "$REPOS" ] && REPOS="ark-node lstest burner"
 
 mkdir -p "$LOG_DIR" "$REPOS_ROOT" "$CACHE_ROOT"
 
@@ -144,6 +145,95 @@ try_channel_c() {
     [ "$(git -C "$path" rev-parse HEAD 2>/dev/null)" = "$pinned" ]
 }
 
+verify_tree() {
+    python3 - "$1" "$2" <<'PY'
+import hashlib, json, os, sys
+meta = json.load(open(sys.argv[2], encoding="utf-8"))
+root = sys.argv[1]
+for item in meta.get("files") or []:
+    rel = str(item.get("path") or "").replace("\\", "/")
+    target = os.path.join(root, rel)
+    if not os.path.isfile(target):
+        print("missing:" + rel); sys.exit(1)
+    if os.path.getsize(target) != int(item.get("bytes", -1)):
+        print("bytes:" + rel); sys.exit(1)
+    digest = hashlib.sha256(open(target, "rb").read()).hexdigest()
+    if digest != str(item.get("sha256") or "").lower():
+        print("sha256:" + rel); sys.exit(1)
+sys.exit(0)
+PY
+}
+
+try_channel_d() {
+    name="$1"; path="$2"; pinned="$3"
+    meta_url="$REPO_BASE/$name/latest.json"
+    json="$(mktemp)"
+    if ! curl -fsS --max-time 30 "$meta_url" -o "$json"; then
+        log "  D meta-unavailable: $meta_url"
+        rm -f "$json"
+        return 1
+    fi
+    commit="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1],encoding="utf-8")).get("commit",""))' "$json")"
+    tarball="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1],encoding="utf-8")).get("tarball",""))' "$json")"
+    want_sha="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1],encoding="utf-8")).get("tarball_sha256",""))' "$json")"
+    if [ "$commit" != "$pinned" ] || [ -z "$tarball" ] || [ -z "$want_sha" ]; then
+        log "  D meta-mismatch meta=$commit pinned=$pinned"
+        rm -f "$json"
+        return 1
+    fi
+    if [ -f "$path/.ark_version" ] && [ "$(cat "$path/.ark_version" 2>/dev/null)" = "$pinned" ]; then
+        if verify_tree "$path" "$json" >/dev/null 2>&1; then
+            log "  D up-to-date (manifest verified)"
+            rm -f "$json"
+            return 0
+        fi
+        log "  D local files missing/mismatched; repairing"
+    fi
+    if [ "$CHECK_ONLY" -eq 1 ]; then
+        rm -f "$json"
+        return 1
+    fi
+    cache="$CACHE_ROOT/$tarball"
+    if [ ! -f "$cache" ] || [ "$(sha256sum "$cache" | awk '{print $1}')" != "$want_sha" ]; then
+        rm -f "$cache"
+        if ! curl -fsS --max-time 180 "$REPO_BASE/$name/$tarball" -o "$cache"; then
+            log "  D download-failed"
+            rm -f "$json"
+            return 1
+        fi
+    fi
+    if [ "$(sha256sum "$cache" | awk '{print $1}')" != "$want_sha" ]; then
+        log "  D sha-mismatch"
+        rm -f "$cache" "$json"
+        return 1
+    fi
+    staging="$path.staging.$$"
+    rm -rf "$staging"; mkdir -p "$staging"
+    if ! tar -xzf "$cache" -C "$staging" >/dev/null 2>&1; then
+        log "  D extract-failed"
+        rm -rf "$staging" "$json"
+        return 1
+    fi
+    if ! verify_tree "$staging" "$json" >/dev/null 2>&1; then
+        log "  D file-manifest-failed"
+        rm -rf "$staging" "$json"
+        return 1
+    fi
+    lkg="$(dirname "$path")/.lkg"
+    mkdir -p "$lkg"
+    if [ -e "$path" ]; then
+        mv "$path" "$lkg/$name-$(date '+%Y%m%d-%H%M%S')"
+    fi
+    if ! mv "$staging" "$path"; then
+        log "  D install-failed"
+        rm -rf "$staging" "$json"
+        return 1
+    fi
+    echo "$pinned" > "$path/.ark_version"
+    rm -f "$json"
+    return 0
+}
+
 failed=0
 for name in $REPOS; do
     read -r pinned slug <<EOF
@@ -166,20 +256,38 @@ EOF
             failed=$((failed + 1))
             continue
         fi
+    elif [ -f "$path/.ark_version" ] && [ "$(cat "$path/.ark_version" 2>/dev/null)" = "$pinned" ]; then
+        # Package repos are verified against the OSS file manifest by channel D.
+        :
     elif [ "$CHECK_ONLY" -eq 1 ]; then
         log "FAIL $name missing $path"
         failed=$((failed + 1))
         continue
     fi
 
-    channel="A"
-    if ! try_channel_a "$path" "https://github.com/$slug.git" "$pinned"; then
+    channel="D"
+    if ! try_channel_d "$name" "$path" "$pinned"; then
+        if [ "$CHECK_ONLY" -eq 1 ]; then
+            log "FAIL $name needs-update"
+            failed=$((failed + 1))
+            continue
+        fi
         log "  -> fallback to C for $name"
         channel="C"
         if ! try_channel_c "$name" "$path" "$pinned"; then
-            log "FAIL $name both-channels-failed"
-            failed=$((failed + 1))
-            continue
+            if [ "${ARK_ALLOW_GIT:-0}" = "1" ]; then
+                log "  -> fallback to A for $name (explicit ARK_ALLOW_GIT=1)"
+                channel="A"
+                if ! try_channel_a "$path" "https://github.com/$slug.git" "$pinned"; then
+                    log "FAIL $name all-channels-failed"
+                    failed=$((failed + 1))
+                    continue
+                fi
+            else
+                log "FAIL $name OSS-and-bundle-failed (git disabled)"
+                failed=$((failed + 1))
+                continue
+            fi
         fi
     fi
     echo "$pinned" > "$path/.ark_version"

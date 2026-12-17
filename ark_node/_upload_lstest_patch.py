@@ -18,8 +18,10 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import socket
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,11 +50,21 @@ NA_BASE_SNAPSHOT = "NA-SNAPSHOT-ID-NOT-APPLICABLE"
 DEFAULT_NODE = ((os.environ.get("COMPUTERNAME") or "").strip()
                 or (socket.gethostname() or "").strip())
 
-SOURCE_KINDS = (
-    "execution-evidence", "document", "plan", "skill", "reference",
-    "dataset", "policy", "profilepack", "template", "asset",
-)
 EXECUTION_SOURCE = "execution-evidence"
+SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
+SECRET_PATTERNS = (
+    re.compile(rb"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----"),
+    re.compile(rb"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(rb"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
+    re.compile(rb"\bsk-[A-Za-z0-9]{20,}\b"),
+    re.compile(rb"(?i)\b(?:password|passwd|secret|api[_-]?key)\s*[:=]\s*['\"]?[A-Za-z0-9_\-]{16,}"),
+)
+SECRET_NAMES = (".env", "credentials", "credential", "id_rsa", "id_ed25519")
+SECRET_SUFFIXES = (".pem", ".key", ".pfx", ".p12")
+EXECUTABLE_SUFFIXES = (
+    ".exe", ".dll", ".so", ".dylib", ".msi", ".com", ".scr", ".sys", ".drv",
+)
+MAX_SOURCE_KIND = 64
 
 
 class UploadError(RuntimeError):
@@ -99,6 +111,32 @@ def _disposition_for(path: str) -> str:
     if suffix in (".md", ".json", ".yaml", ".yml", ".py", ".ps1", ".sh", ".txt"):
         return "CANDIDATE"
     return "ARCHIVE_ONLY"
+
+
+def _validate_slug(value: str, field: str) -> str:
+    text = str(value or "").strip().lower()
+    if not SLUG_RE.fullmatch(text):
+        raise ValueError(f"{field} 必须是 2-64 位小写 slug（字母开头，可含数字和短横线）：{value!r}")
+    return text
+
+
+def _scan_file(rel: str, data: bytes, *, allow_sensitive: bool = False) -> None:
+    """Reject binaries and high-confidence credential material before upload."""
+    lower = rel.lower()
+    suffix = Path(lower).suffix
+    name = Path(lower).name
+    if suffix in EXECUTABLE_SUFFIXES:
+        raise ValueError(f"拒绝上传可执行文件或二进制：{rel}")
+    sensitive_name = name in SECRET_NAMES or lower.startswith(tuple(item + "/" for item in SECRET_NAMES))
+    sensitive_suffix = suffix in SECRET_SUFFIXES
+    if (sensitive_name or sensitive_suffix) and not allow_sensitive:
+        raise ValueError(f"拒绝上传疑似凭据文件：{rel}；确需上传请显式 --allow-sensitive")
+    for pattern in SECRET_PATTERNS:
+        match = pattern.search(data)
+        if match and not allow_sensitive:
+            raise ValueError(
+                f"拒绝上传疑似明文凭据：{rel}（命中模式 {pattern.pattern[:32].decode('latin-1', 'replace')}）"
+            )
 
 
 def _read_log_sample(path: Path | None, inline: str | None) -> list[str]:
@@ -148,11 +186,23 @@ def build_manifest(
     scope_type: str = "RUN", subject_key: str = "",
     agent_id: str = "", session_id: str = "", actor_type: str = "",
     declared_ip: str = "", source_kind: str = "execution-evidence",
+    knowledge_form: str = "generic",
+    sensitivity: str = "internal", language: str = "zh-CN",
+    declared_verification: str = "to-validate",
+    allow_sensitive: bool = False,
     extra: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[tuple[str, bytes, str, str]]]:
-    kind_source = (source_kind or EXECUTION_SOURCE).strip().lower()
-    if kind_source not in SOURCE_KINDS:
-        raise ValueError(f"source_kind 必须是 {', '.join(SOURCE_KINDS)} 之一")
+    kind_source = _validate_slug(source_kind or EXECUTION_SOURCE, "source_kind")
+    form_value = _validate_slug(knowledge_form or "generic", "knowledge_form")
+    sensitivity_value = str(sensitivity or "internal").strip().lower()
+    if sensitivity_value not in ("public", "internal", "confidential", "restricted"):
+        raise ValueError("sensitivity 必须是 public/internal/confidential/restricted")
+    verification_value = str(declared_verification or "to-validate").strip().lower()
+    if verification_value not in (
+        "executed-verified", "executed-single-run", "reference-only",
+        "to-validate", "evidence-gap", "deprecated",
+    ):
+        raise ValueError("declared_verification 取值不在受控枚举内")
     commit = base_commit.strip().lower()
     if kind_source == EXECUTION_SOURCE:
         if not (7 <= len(commit) <= 40) or any(ch not in "0123456789abcdef" for ch in commit):
@@ -189,6 +239,8 @@ def build_manifest(
     entries: list[dict[str, Any]] = []
     seen: set[str] = set()
     for path in files:
+        if path.is_symlink():
+            raise ValueError(f"拒绝上传符号链接：{path}")
         resolved = path.resolve()
         try:
             rel = _safe_rel(str(resolved.relative_to(base_root)))
@@ -198,6 +250,7 @@ def build_manifest(
             raise ValueError(f"重复文件路径：{rel}")
         seen.add(rel)
         data = resolved.read_bytes()
+        _scan_file(rel, data, allow_sensitive=allow_sensitive)
         digest = _sha256(data)
         disposition = _disposition_for(rel)
         payloads.append((rel, data, digest, disposition))
@@ -209,7 +262,8 @@ def build_manifest(
     declared_ip_value = declared_ip.strip() or NA_IP
     node_ip_value = (declared_ip_value if declared_ip_value != NA_IP else NA_NODE_IP)
     manifest: dict[str, Any] = {
-        "schema": "lstest.patch-upload.v2",
+        "schema": "ark.knowledge-asset.v2",
+        "legacy_schema": "lstest.patch-upload.v2",
         "node": node_value,
         "node_scope": node_value,
         "hostname": hostname.strip() or NA_HOSTNAME,
@@ -229,6 +283,25 @@ def build_manifest(
         "base_commit": commit,
         "base_version": base_version.strip() or NA_BASE_VERSION,
         "source_kind": kind_source,
+        "knowledge_form": form_value,
+        "sensitivity": sensitivity_value,
+        "language": str(language or "zh-CN").strip(),
+        "format": "mixed",
+        "declared_verification": verification_value,
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "uploader": {
+            "node": node_value,
+            "hostname": hostname.strip() or NA_HOSTNAME,
+            "agent_id": agent_value,
+            "session_id": session_value,
+        },
+        "scope": {
+            "chip": "NA-CHIP-NOT-PROVIDED",
+            "device": "NA-DEVICE-NOT-PROVIDED",
+            "project": "NA-PROJECT-NOT-PROVIDED",
+            "firmware": "NA-FIRMWARE-NOT-PROVIDED",
+            "platform": "NA-PLATFORM-NOT-PROVIDED",
+        },
         "files": entries,
         "checks": checks,
         "checks_note": ("provided" if checks else "NA-CHECKS-NOT-APPLICABLE"),
@@ -485,6 +558,7 @@ def upload_group(
         "batch_key": key,
         "trace_id": trace_id,
         "source_kind": manifest.get("source_kind") or "execution-evidence",
+        "knowledge_form": manifest.get("knowledge_form") or "generic",
         "node": node,
         "base_snapshot_id": base or None,
         "changes": changes,
@@ -546,7 +620,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--agent-id", default="")
     parser.add_argument("--session-id", default="")
     parser.add_argument("--ip", default="")
-    parser.add_argument("--source-kind", default="execution-evidence", choices=SOURCE_KINDS)
+    parser.add_argument("--source-kind", default="execution-evidence", help="合法 slug；未注册类型由服务端归档")
+    parser.add_argument("--knowledge-form", default="generic", help="知识语义形态 slug；未知形态保留 generic")
+    parser.add_argument("--sensitivity", default="internal")
+    parser.add_argument("--language", default="zh-CN")
+    parser.add_argument("--declared-verification", default="to-validate")
+    parser.add_argument("--allow-sensitive", action="store_true")
     parser.add_argument("--base-commit", default="")
     parser.add_argument("--base-version", default="")
     parser.add_argument("--file", action="append", default=[], dest="files")
@@ -579,7 +658,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             scope_type=args.scope_type, subject_key=args.subject_key,
             agent_id=args.agent_id, session_id=args.session_id,
             actor_type=args.actor_type, declared_ip=args.ip,
-            source_kind=args.source_kind, extra=extra or None,
+            source_kind=args.source_kind, knowledge_form=args.knowledge_form,
+            sensitivity=args.sensitivity, language=args.language,
+            declared_verification=args.declared_verification,
+            allow_sensitive=args.allow_sensitive,
+            extra=extra or None,
         )
     except (ValueError, OSError) as exc:
         print(f"拒绝上传：{exc}", file=sys.stderr)

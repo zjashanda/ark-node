@@ -29,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -72,6 +73,26 @@ def git(repo: Path, *args: str) -> str:
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def tarball_files(path: Path) -> list[dict]:
+    """Per-file bytes/sha256 manifest for OSS-first node repair."""
+    items: list[dict] = []
+    with tarfile.open(path, "r:gz") as archive:
+        for member in archive.getmembers():
+            if not member.isfile():
+                continue
+            handle = archive.extractfile(member)
+            if handle is None:
+                continue
+            data = handle.read()
+            items.append({
+                "path": member.name.replace("\\", "/"),
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            })
+    items.sort(key=lambda item: item["path"])
+    return items
 
 
 def catalog_pin(name: str) -> str | None:
@@ -176,6 +197,7 @@ def build(repos: list[str]) -> dict[str, dict]:
             "tarball": tarball.name,
             "tarball_sha256": sha256(tarball),
             "tarball_bytes": tarball.stat().st_size,
+            "files": tarball_files(tarball),
             "generated_at": stamp,
         }
         (STAGING / f"{name}.json").write_text(

@@ -57,11 +57,49 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--dry-run", action="store_true", help="只输出将创建的目录")
     init.add_argument("--json", action="store_true", help="机器可读输出")
 
+    # --------------------------------------------------------------- task
+    task = sub.add_parser("task", help="任务登记与 H1/H2 门禁")
+    task_sub = task.add_subparsers(dest="task_command", metavar="<action>")
+    task_create = task_sub.add_parser("create", help="创建任务目录、task.json 和 plan.md")
+    task_create.add_argument("--task-id", required=True)
+    task_create.add_argument("--issue-id", default="")
+    task_create.add_argument("--context", default="local_session", choices=["platform_agent", "local_session"])
+    task_create.add_argument("--title", default="")
+    task_create.add_argument("--execution-framework", default="lstest", choices=["lstest"])
+    task_create.add_argument("--root", default=None, help="任务根目录；缺省 ARK_TASK_ROOT 或 ~/.ark/tasks")
+    task_create.add_argument("--force", action="store_true", help="修复已存在任务的注册记录，不删除证据")
+    task_create.add_argument("--repos-root", default=None, help="工作区 repos 根目录；缺省 <workspace>/repos")
+    task_create.add_argument("--repos", default="ark-node,lstest,burner")
+    task_create.add_argument("--workspace-sync-timeout", type=float, default=180.0)
+    task_create.add_argument(
+        "--no-workspace-sync",
+        action="store_true",
+        help="跳过 OSS 工作区同步（仅离线诊断；正式任务不得使用）",
+    )
+    task_create.add_argument("--json", action="store_true")
+    task_check = task_sub.add_parser("check", help="校验任务登记、plan.md 和 lstest 框架")
+    task_check.add_argument("--task-dir", required=True)
+    task_check.add_argument("--no-lstest", action="store_true", help="只校验任务登记，不要求 lstest（诊断用）")
+    task_check.add_argument("--json", action="store_true")
+
     # -------------------------------------------------------------- probe
     probe = sub.add_parser("probe", help="探测节点能力，输出 ark-node-capability.v1")
     probe.add_argument("--json", action="store_true", help="机器可读输出（默认即 JSON）")
     probe.add_argument("--out", default=None, help="同时写入指定文件")
     probe.add_argument("--deep", action="store_true", help="额外探测 git remote / 磁盘明细")
+
+    # ----------------------------------------------------------- netcheck
+    net = sub.add_parser("netcheck", help="检查 8090/8091 的 TCP、健康、信任网段和端点候选")
+    net.add_argument("--storage-api", default=None, help="8090 基址；缺省按 endpoints.json 候选")
+    net.add_argument("--knowledge-api", default=None, help="8091 基址；缺省按 endpoints.json 候选")
+    net.add_argument("--endpoints", default=None, help="endpoints.json 路径")
+    net.add_argument("--lan-trust", default=None, help="lan-trust.json 路径")
+    net.add_argument("--candidates", default=None, help="候选 JSON 文件或 storage=url1|url2,knowledge=url3")
+    net.add_argument("--service", action="append", choices=["storage", "knowledge"], default=None,
+                     help="只检查指定服务；可重复")
+    net.add_argument("--timeout", type=float, default=3.0, help="单次 TCP/HTTP 超时秒数")
+    net.add_argument("--allow-loopback", action="store_true", help="允许显式探测 loopback 候选（仅服务本机）")
+    net.add_argument("--json", action="store_true", help="机器可读输出（默认）")
 
     # ------------------------------------------------------------ runtime
     run = sub.add_parser("runtime", help="管理统一 Python 运行时、venv、依赖锁和回滚")
@@ -107,6 +145,12 @@ def build_parser() -> argparse.ArgumentParser:
     upload.add_argument("--actor-type", default="", choices=["", "agent", "session"])
     upload.add_argument("--ip", default=None, help="声明 IP；缺省使用 identity 自动探测的主 IP")
     upload.add_argument("--source-kind", default=None, help="资料类型")
+    upload.add_argument("--knowledge-form", default="generic", help="知识语义形态 slug；未知形态保留 generic")
+    upload.add_argument("--sensitivity", default="internal", help="敏感性：public/internal/confidential/restricted")
+    upload.add_argument("--language", default="zh-CN")
+    upload.add_argument("--declared-verification", default="to-validate",
+                        help="executed-verified/executed-single-run/reference-only/to-validate/evidence-gap/deprecated")
+    upload.add_argument("--allow-sensitive", action="store_true", help="显式允许上传含凭据样式的文件；默认阻断")
     upload.add_argument("--task-dir", default="", help="lstest 任务目录；execution-evidence 必填")
     upload.add_argument("--run-dir", default="", help="lstest 结果目录；缺省取 task-dir/result 下最新运行")
     upload.add_argument("--lstest-root", default="", help="lstest 仓库根；缺省从 LSTEST_ROOT 或常见路径发现")
@@ -169,7 +213,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="optional repository root; platform mode checks repos only when provided, local mode defaults to repos",
     )
-    sync.add_argument("--required-repos", default="ark-kb,ark-node,lstest,burner")
+    sync.add_argument("--required-repos", default="ark-node,lstest,burner")
     sync.add_argument("--skip-repos", action="store_true")
     sync.add_argument("--receipt-dir", default=None)
     sync.add_argument("--backup-dir", default=None)
@@ -219,8 +263,14 @@ def build_parser() -> argparse.ArgumentParser:
     ensure.add_argument("--storage-url", default=None)
     ensure.add_argument("--knowledge-url", default=None)
     ensure.add_argument("--repos-root", default=None)
-    ensure.add_argument("--required-repos", default="ark-kb,ark-node,lstest,burner")
+    ensure.add_argument("--required-repos", default="ark-node,lstest,burner")
     ensure.add_argument("--skip-repos", action="store_true")
+    ensure.add_argument(
+        "--skip-workspace-sync",
+        action="store_true",
+        help="跳过接入时的 OSS 工作区同步（仅离线诊断；正式接入不得使用）",
+    )
+    ensure.add_argument("--workspace-sync-timeout", type=float, default=180.0)
     ensure.add_argument(
         "--apply",
         action="store_true",
@@ -247,6 +297,20 @@ def build_parser() -> argparse.ArgumentParser:
     # -------------------------------------------------------------- fetch
     fetch = sub.add_parser("fetch", help="安全取件（status/index/fetch/archive）")
     fetch.add_argument("argv", nargs=argparse.REMAINDER, help="透传给 fetch 子命令")
+
+    # ---------------------------------------------------------- workspace
+    workspace = sub.add_parser("workspace", help="OSS 优先的工作区仓库同步")
+    workspace_sub = workspace.add_subparsers(dest="workspace_command", metavar="<action>")
+    ws_sync = workspace_sub.add_parser("sync", help="从 OSS 包恢复/更新工作区仓库")
+    ws_sync.add_argument("--workspace-root", default=None, help="工作区根目录；缺省从 endpoints/当前目录推断")
+    ws_sync.add_argument("--repos-root", default=None, help="仓库根目录；缺省 <workspace>/repos")
+    ws_sync.add_argument("--repos", default="ark-node,lstest,burner")
+    ws_sync.add_argument("--repo-base", default=None,
+                         help="OSS repos 基址；缺省 noahsark/repos 公共地址")
+    ws_sync.add_argument("--timeout", type=float, default=180.0)
+    ws_sync.add_argument("--apply", action="store_true", help="真正下载与替换；缺省只检查")
+    ws_sync.add_argument("--force", action="store_true", help="本地版本相同也重新校验并修复缺失文件")
+    ws_sync.add_argument("--json", action="store_true")
 
     return parser
 
@@ -275,10 +339,23 @@ def main(argv: Optional[List[str]] = None) -> int:
             from . import initspace
 
             return initspace.run(args)
+        if args.command == "task":
+            from . import task_gate
+
+            if getattr(args, "task_command", None) == "create":
+                return task_gate.task_create_command(args)
+            if getattr(args, "task_command", None) == "check":
+                return task_gate.task_check_command(args)
+            util.info("task requires a subcommand: create|check")
+            return util.EXIT_USAGE
         if args.command == "probe":
             from . import probe
 
             return probe.run(args)
+        if args.command == "netcheck":
+            from . import netcheck
+
+            return netcheck.run(args)
         if args.command == "runtime":
             from . import runtime
 
@@ -310,6 +387,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             from . import fetch as fetch_mod
 
             return fetch_mod.main(args.argv)
+        if args.command == "workspace":
+            if getattr(args, "workspace_command", None) != "sync":
+                util.info("workspace requires a subcommand: sync")
+                return util.EXIT_USAGE
+            from . import workspace_sync
+
+            return workspace_sync.run(args)
     except SystemExit as exc:  # 子模块用 SystemExit 表达退出码
         code = exc.code
         return code if isinstance(code, int) else util.EXIT_FAIL

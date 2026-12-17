@@ -40,6 +40,9 @@ CODE_UNAVAILABLE = "BLOCKED_RUNTIME_UNAVAILABLE"
 CODE_LOCK = "RUNTIME_LOCK_MISMATCH"
 CODE_VERIFY = "RUNTIME_VERIFY_FAILED"
 CODE_ARTIFACT = "RUNTIME_ARTIFACT_SHA_MISMATCH"
+CODE_DEPENDENCY = "RUNTIME_DEPENDENCY_MISSING"
+CODE_CONFIG = "BLOCKED_CONFIG_MISSING"
+REQUIRED_IMPORTS = ("ark_node", "lstts_core", "oss2", "serial", "openpyxl", "paramiko")
 
 
 class ArkRuntimeError(RuntimeError):
@@ -53,15 +56,178 @@ class ArkRuntimeError(RuntimeError):
         return {"ok": False, "code": self.code, "stage": self.stage, "detail": self.detail}
 
 
+def _home() -> Path:
+    return Path(os.environ.get("HOME") or str(Path.home())).expanduser()
+
+
+def _tts_package_config(current: dict[str, Any]) -> Optional[Path]:
+    """返回运行时 venv 中 lstts_core 包内的 index_tts.json。"""
+    venv = Path(str(current.get("venv") or "")).expanduser() if current.get("venv") else None
+    if not venv:
+        return None
+    site_dirs = [venv / "Lib" / "site-packages"]
+    site_dirs.extend(sorted((venv / "lib").glob("python*/site-packages")))
+    for site in site_dirs:
+        for relative in (("lstts_core", "references", "index_tts.json"),
+                         ("references", "index_tts.json")):
+            candidate = site.joinpath(*relative)
+            if candidate.is_file():
+                return candidate.resolve()
+    candidate = venv / "references" / "index_tts.json"
+    if candidate.is_file():
+        return candidate.resolve()
+    return None
+
+
+def _tts_candidates(current: dict[str, Any]) -> list[Path]:
+    values: list[Path] = []
+    for name in ("ARK_TTS_CONFIG", "LSTEST_TTS_CONFIG"):
+        raw = os.environ.get(name)
+        if raw:
+            values.append(Path(raw).expanduser())
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        values.append(Path(appdata) / "ark" / "tts.json")
+    values.extend([
+        Path.home() / ".lstest" / "tts.json",
+        _home() / ".config" / "ark" / "tts.json",
+        _home() / ".lstest" / "tts.json",
+    ])
+    venv = Path(str(current.get("venv") or "")).expanduser() if current.get("venv") else None
+    if venv:
+        site_dirs = [venv / "Lib" / "site-packages"]
+        site_dirs.extend(sorted((venv / "lib").glob("python*/site-packages")))
+        for site in site_dirs:
+            values.extend([
+                site / "lstts_core" / "references" / "index_tts.json",
+                site / "references" / "index_tts.json",
+                site.parent / "references" / "index_tts.json",
+            ])
+        values.append(venv / "references" / "index_tts.json")
+    unique: list[Path] = []
+    for value in values:
+        resolved = value.resolve()
+        if resolved not in unique:
+            unique.append(resolved)
+    return unique
+
+
+def _tts_status(current: dict[str, Any]) -> dict[str, Any]:
+    package_config = _tts_package_config(current)
+    checked: list[str] = []
+    payload: dict[str, Any] = {}
+    selected = ""
+    for candidate in _tts_candidates(current):
+        checked.append(str(candidate))
+        if not candidate.is_file():
+            continue
+        try:
+            value = json.loads(candidate.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(value, dict) and value:
+            payload.update(value)
+            selected = str(candidate)
+        if isinstance(value, dict) and (value.get("base_url") or value.get("token")):
+            break
+    base_url = str(
+        os.environ.get("LSTEST_TTS_URL") or os.environ.get("ARK_TTS_BASE_URL")
+        or payload.get("base_url") or ""
+    ).strip()
+    token = str(
+        os.environ.get("LSTTS_TTS_TOKEN") or os.environ.get("LSTEST_TTS_TOKEN")
+        or payload.get("token") or ""
+    ).strip()
+    required = str(os.environ.get("ARK_TTS_REQUIRED", "1")).strip().lower() not in (
+        "0", "false", "no", "off")
+    problems: list[str] = []
+    if package_config is None:
+        problems.append("lstts_core/references/index_tts.json")
+    if not base_url:
+        problems.append("tts_base_url")
+    if not token:
+        problems.append("tts_token")
+    return {
+        "required": required,
+        "endpoint": "configured" if base_url else "NA-TTS-ENDPOINT-NOT-FOUND",
+        "config": selected or "NA-TTS-CONFIG-NOT-FOUND",
+        "package_config": str(package_config) if package_config else "NA-TTS-PACKAGE-DATA-NOT-FOUND",
+        "token": "configured" if token else "NA-TTS-TOKEN-NOT-FOUND",
+        "ok": not problems,
+        "problems": problems,
+        "candidates_checked": checked,
+    }
+
+
+def _pointer_root(path: Path) -> Optional[Path]:
+    if not path.is_file():
+        return None
+    try:
+        payload = util.read_json(path)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    for key in ("runtime_root", "root"):
+        value = str(payload.get(key) or "").strip()
+        if value:
+            return Path(value).expanduser().resolve()
+    return path.parent.resolve()
+
+
+def _workspace_runtime_candidates() -> list[Path]:
+    values: list[Path] = []
+    explicit = os.environ.get("ARK_WORKSPACE_ROOT")
+    if explicit:
+        values.append(Path(explicit).expanduser() / "runtime")
+    roots = [Path.cwd(), *Path.cwd().parents, util.repo_root(), *util.repo_root().parents]
+    for root in roots:
+        values.append(root / "runtime")
+    values.append(_home() / "workspace" / "runtime")
+    unique: list[Path] = []
+    for value in values:
+        resolved = value.expanduser().resolve()
+        if resolved not in unique:
+            unique.append(resolved)
+    return unique
+
+
 def runtime_root(value: Optional[str] = None) -> Path:
-    """返回统一运行时根目录；测试和节点都可用环境变量覆盖。"""
+    """Resolve the runtime root without assuming a fixed user path.
+
+    Order: explicit argument or ARK_RUNTIME_ROOT, current pointer, workspace
+    runtime with current.json, legacy paths, then the home workspace default.
+    The ark-python entry point stays stable; only the root discovery changes.
+    """
     raw = value or os.environ.get("ARK_RUNTIME_ROOT")
     if raw:
         return Path(raw).expanduser().resolve()
-    if util.is_windows():
-        return Path(r"D:\\zhsh\\workspace\\runtime")
-    home = os.environ.get("HOME") or str(Path.home())
-    return (Path(home).expanduser() / "workspace" / "runtime").resolve()
+    pointer_values = [os.environ.get("ARK_RUNTIME_CURRENT")]
+    pointer_values.extend([
+        str(util.home_dir() / "runtime-current.json"),
+        str(_home() / ".config" / "ark" / "runtime-current.json"),
+    ])
+    for item in pointer_values:
+        if not item:
+            continue
+        root = _pointer_root(Path(item).expanduser())
+        if root is not None:
+            return root
+    workspace = _workspace_runtime_candidates()
+    for candidate in workspace:
+        if (candidate / "current.json").is_file():
+            return candidate
+    legacy = (
+        Path(r"D:\zhsh\workspace\runtime")
+        if util.is_windows()
+        else Path("/home/zhsh/workspace/runtime")
+    )
+    if (legacy / "current.json").is_file():
+        return legacy.expanduser().resolve()
+    explicit_root = os.environ.get("ARK_WORKSPACE_ROOT")
+    if explicit_root:
+        return (Path(explicit_root).expanduser() / "runtime").resolve()
+    return (_home() / "workspace" / "runtime").resolve()
 
 
 def _lock_candidates(value: Optional[str] = None) -> list[Path]:
@@ -297,8 +463,9 @@ def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements
         if rc != 0:
             blockers.append({"code": CODE_LOCK, "detail": f"pip check 失败：{util.redact((out or err).strip())[:500]}"})
     import_checks = "NA-IMPORT-NOT-CHECKED"
+    dependency_checks: dict[str, str] = {}
     if python.is_file():
-        import_code = "import ark_node"
+        import_code = "; ".join(f"import {name}" for name in REQUIRED_IMPORTS)
         if (util.repo_root().parent / "lstest").is_dir():
             import_code += "; import lstest.scripts"
         import_env = os.environ.copy()
@@ -312,12 +479,20 @@ def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements
         )
         if rc != 0:
             import_checks = "FAILED"
+            dependency_checks = {name: "UNKNOWN" for name in REQUIRED_IMPORTS}
             blockers.append({
-                "code": CODE_VERIFY,
-                "detail": f"运行时导入自检失败：{util.redact((out or err).strip())[:500]}",
+                "code": CODE_DEPENDENCY,
+                "detail": f"运行时依赖导入失败：{util.redact((out or err).strip())[:500]}",
             })
         else:
             import_checks = "OK"
+            dependency_checks = {name: "OK" for name in REQUIRED_IMPORTS}
+    tts = _tts_status(current)
+    if tts["required"] and not tts["ok"]:
+        blockers.append({
+            "code": CODE_CONFIG,
+            "detail": "TTS 配置缺失或不完整：" + ", ".join(tts["problems"]),
+        })
     source = str(current.get("source") or "portable")
     result = {
         "schema": SCHEMA_CHECK,
@@ -333,7 +508,13 @@ def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements
         "lock_sha256": current.get("lock_sha256") or "NA-LOCK-SHA256",
         "requirements_sha256": current.get("requirements_sha256") or "NA-REQUIREMENTS-SHA256",
         "import_checks": import_checks,
+        "dependency_checks": dependency_checks,
+        "tts": tts,
         "blockers": blockers,
+        "warnings": ([] if tts["ok"] or tts["required"] else [{
+            "code": "RUNTIME_TTS_NOT_CONFIGURED",
+            "detail": "TTS 非必需模式下未发现运行时或配置",
+        }]),
     }
     return result
 

@@ -25,7 +25,7 @@ from . import bootstrap, context as context_mod, identity, util
 
 SCHEMA_RECEIPT = "ark.agent-sync-receipt.v1"
 DEFAULT_INDEX = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json"
-CORE_REPOS = ("ark-kb", "ark-node", "lstest", "burner")
+CORE_REPOS = ("ark-node", "lstest", "burner")
 
 TIER1_RE = re.compile(r"<!--\s*TIER1:BEGIN\s*-->.*?<!--\s*TIER1:END\s*-->", re.DOTALL)
 ARK_RE = re.compile(r"<!--\s*ARK_RULES:BEGIN\s*-->.*?<!--\s*ARK_RULES:END\s*-->", re.DOTALL)
@@ -782,7 +782,20 @@ def repo_gate(
             continue
         path = repos_root / name
         item: dict[str, Any] = {"pin": pin, "path": str(path), "before": None, "status": "missing"}
-        if (path / ".git").exists():
+        package_stamp = ""
+        try:
+            package_stamp = (path / ".ark_version").read_text(encoding="utf-8").strip()
+        except OSError:
+            package_stamp = ""
+        if package_stamp:
+            item["mode"] = "package"
+            item["before"] = package_stamp
+            if package_stamp == pin or package_stamp.startswith(pin) or pin.startswith(package_stamp):
+                item["status"] = "OK"
+            else:
+                item["status"] = "STALE"
+        elif (path / ".git").exists():
+            item["mode"] = "git"
             proc = subprocess.run(
                 ["git", "-C", str(path), "rev-parse", "HEAD"],
                 capture_output=True,
@@ -1172,7 +1185,7 @@ def platform_repo_gate(args: argparse.Namespace, index: dict[str, Any]) -> dict[
     required = tuple(
         item.strip()
         for item in str(
-            getattr(args, "required_repos", "") or "ark-kb,ark-node,lstest,burner"
+            getattr(args, "required_repos", "") or "ark-node,lstest,burner"
         ).split(",")
         if item.strip()
     )
@@ -1584,7 +1597,7 @@ def sync_local(args: argparse.Namespace) -> int:
         raw_root = getattr(args, "repos_root", None) or "repos"
         required = tuple(
             item.strip()
-            for item in str(getattr(args, "required_repos", "") or "ark-kb,ark-node,lstest,burner").split(",")
+            for item in str(getattr(args, "required_repos", "") or "ark-node,lstest,burner").split(",")
             if item.strip()
         )
         gate = repo_gate(index, Path(str(raw_root)).expanduser().resolve(), required)

@@ -1,0 +1,314 @@
+"""OSS-first workspace repository sync.
+
+The workspace repositories (``ark-node``, ``lstest``, ``burner``) are treated
+as a replaceable *base*.  A node downloads the exact package published on OSS,
+verifies the tarball SHA-256 and (when published) every file's bytes/sha256,
+stages it and atomically swaps it into ``<workspace>/repos/<name>``.  Task
+scripts live under ``tasks/<task-id>/`` and are never overwritten by this
+operation.
+
+The previous package is kept under ``<repos>/.lkg/`` so a failed extraction
+or verification cannot destroy the last known good base.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from . import util
+
+DEFAULT_REPO_BASE = (
+    "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/repos"
+)
+DEFAULT_REPOS = ("ark-node", "lstest", "burner")
+EXCLUDED_REPOS = ("ark-kb",)
+
+
+class WorkspaceSyncError(RuntimeError):
+    def __init__(self, code: str, detail: str, report: dict[str, Any] | None = None) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+        self.report = report or {}
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"ok": False, "code": self.code, "detail": self.detail, **self.report}
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _http_json(url: str, timeout: float) -> dict[str, Any]:
+    request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "ark-node-workspace-sync"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read()
+    except (urllib.error.URLError, OSError) as exc:
+        raise WorkspaceSyncError("BLOCKED_OSS_UNAVAILABLE", f"读取 {url} 失败：{exc}") from exc
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise WorkspaceSyncError("BLOCKED_OSS_INVALID", f"{url} 不是合法 JSON") from exc
+    if not isinstance(payload, dict):
+        raise WorkspaceSyncError("BLOCKED_OSS_INVALID", f"{url} 顶层不是对象")
+    return payload
+
+
+def _download(url: str, target: Path, timeout: float) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    request = urllib.request.Request(url, headers={"User-Agent": "ark-node-workspace-sync"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response, target.open("wb") as handle:
+            shutil.copyfileobj(response, handle, length=1024 * 1024)
+    except (urllib.error.URLError, OSError) as exc:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        raise WorkspaceSyncError("BLOCKED_OSS_UNAVAILABLE", f"下载 {url} 失败：{exc}") from exc
+
+
+def _safe_members(archive: tarfile.TarFile) -> list[tarfile.TarInfo]:
+    members: list[tarfile.TarInfo] = []
+    for member in archive.getmembers():
+        name = member.name.replace("\\", "/")
+        if name.startswith("/") or (len(name) > 1 and name[1] == ":"):
+            raise WorkspaceSyncError("BLOCKED_PACKAGE_UNSAFE", f"压缩包含绝对路径：{member.name}")
+        parts = [part for part in name.split("/") if part]
+        if any(part in ("..", ".") for part in parts):
+            raise WorkspaceSyncError("BLOCKED_PACKAGE_UNSAFE", f"压缩包含上跳路径：{member.name}")
+        if member.issym() or member.islnk():
+            raise WorkspaceSyncError("BLOCKED_PACKAGE_UNSAFE", f"压缩包含链接：{member.name}")
+        members.append(member)
+    return members
+
+
+def _verify_tree(root: Path, files: list[dict[str, Any]]) -> list[str]:
+    problems: list[str] = []
+    for item in files:
+        rel = str(item.get("path") or "").replace("\\", "/")
+        if not rel:
+            problems.append("manifest 文件条目缺少 path")
+            continue
+        target = (root / rel).resolve()
+        try:
+            target.relative_to(root.resolve())
+        except ValueError:
+            problems.append(f"manifest 路径越界：{rel}")
+            continue
+        if not target.is_file():
+            problems.append(f"缺少文件：{rel}")
+            continue
+        expected_bytes = item.get("bytes")
+        if expected_bytes is not None and target.stat().st_size != int(expected_bytes):
+            problems.append(f"字节数不符：{rel}")
+            continue
+        expected_sha = str(item.get("sha256") or "").lower()
+        if expected_sha and _sha256_file(target) != expected_sha:
+            problems.append(f"sha256 不符：{rel}")
+    return problems
+
+
+def _read_stamp(target: Path) -> str:
+    path = target / ".ark_version"
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _rename_with_retry(source: Path, target: Path, attempts: int = 6) -> None:
+    last: OSError | None = None
+    for index in range(attempts):
+        try:
+            source.rename(target)
+            return
+        except OSError as exc:
+            last = exc
+            if index + 1 < attempts:
+                time.sleep(0.1 * (2 ** index))
+    if last is not None:
+        raise last
+
+
+def _install_staged(staging: Path, target: Path, lkg: Path, pin: str) -> dict[str, Any]:
+    stamp = (staging / ".ark_version")
+    stamp.write_text(pin + "\n", encoding="utf-8", newline="\n")
+    backup: Path | None = None
+    lkg.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        backup = lkg / f"{target.name}-{util.now_stamp()}"
+        if backup.exists():
+            backup = lkg / f"{target.name}-{util.now_stamp()}-{os.getpid()}"
+        _rename_with_retry(target, backup)
+    try:
+        _rename_with_retry(staging, target)
+    except OSError as exc:
+        if backup is not None and backup.exists() and not target.exists():
+            _rename_with_retry(backup, target)
+        raise WorkspaceSyncError("BLOCKED_PACKAGE_INSTALL", f"替换 {target} 失败：{exc}") from exc
+    return {"backup": str(backup) if backup else "", "restored": False}
+
+
+def sync_one(
+    name: str,
+    *,
+    repos_root: Path,
+    repo_base: str,
+    timeout: float,
+    apply: bool,
+    force: bool,
+) -> dict[str, Any]:
+    base = repo_base.rstrip("/")
+    meta_url = f"{base}/{name}/latest.json"
+    target = repos_root / name
+    report: dict[str, Any] = {
+        "name": name,
+        "target": str(target),
+        "meta_url": meta_url,
+        "action": "check",
+        "ok": False,
+        "problems": [],
+    }
+    try:
+        meta = _http_json(meta_url, timeout)
+    except WorkspaceSyncError as exc:
+        report.update({"code": exc.code, "detail": exc.detail, "action": "blocked"})
+        return report
+    commit = str(meta.get("commit") or "").strip().lower()
+    tarball = str(meta.get("tarball") or "").strip()
+    expected_sha = str(meta.get("tarball_sha256") or "").strip().lower()
+    tarball_url = str(meta.get("tarball_url") or f"{base}/{name}/{tarball}")
+    files = meta.get("files") if isinstance(meta.get("files"), list) else []
+    report.update({
+        "commit": commit,
+        "tarball": tarball,
+        "tarball_sha256": expected_sha,
+        "file_manifest": len(files),
+    })
+    if not commit or not tarball or not expected_sha:
+        report.update({"code": "BLOCKED_OSS_METADATA_INCOMPLETE", "detail": "latest.json 缺少 commit/tarball/tarball_sha256", "action": "blocked"})
+        return report
+    if _read_stamp(target) == commit and not force:
+        problems = _verify_tree(target, files) if files else []
+        if not problems:
+            report.update({"ok": True, "action": "up-to-date", "code": "OK"})
+            return report
+        report["problems"] = problems
+    if not apply:
+        report.update({"ok": True, "action": "update-required", "code": "OK"})
+        return report
+    cache = repos_root / ".cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    archive = cache / f"{name}-{commit[:12]}.tar.gz"
+    if not archive.is_file() or _sha256_file(archive) != expected_sha:
+        _download(tarball_url, archive, timeout)
+    actual_sha = _sha256_file(archive)
+    if actual_sha != expected_sha:
+        report.update({"code": "BLOCKED_PACKAGE_SHA256", "detail": f"tarball sha256 不符：expected={expected_sha} actual={actual_sha}", "action": "blocked"})
+        return report
+    staging_root = repos_root / ".staging"
+    staging_root.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f"{name}-{commit[:12]}-", dir=str(staging_root)))
+    try:
+        try:
+            with tarfile.open(archive, "r:gz") as tf:
+                members = _safe_members(tf)
+                tf.extractall(staging, members=members)
+        except (tarfile.TarError, OSError) as exc:
+            raise WorkspaceSyncError("BLOCKED_PACKAGE_EXTRACT", f"解压 {archive} 失败：{exc}") from exc
+        problems = _verify_tree(staging, files) if files else []
+        if problems:
+            report.update({"code": "BLOCKED_PACKAGE_FILE_MISMATCH", "detail": "; ".join(problems[:20]), "action": "blocked", "problems": problems})
+            return report
+        installed = _install_staged(staging, target, repos_root / ".lkg", commit)
+        report.update({"ok": True, "action": "installed", "code": "OK", **installed})
+    except WorkspaceSyncError as exc:
+        report.update({"code": exc.code, "detail": exc.detail, "action": "blocked"})
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+    return report
+
+
+def sync_many(
+    names: list[str],
+    *,
+    repos_root: Path,
+    repo_base: str = DEFAULT_REPO_BASE,
+    timeout: float = 180.0,
+    apply: bool = False,
+    force: bool = False,
+) -> dict[str, Any]:
+    repos_root = repos_root.expanduser().resolve()
+    repo_base = str(repo_base or os.environ.get("ARK_REPO_BASE") or DEFAULT_REPO_BASE)
+    names = [str(name).strip() for name in names if str(name).strip()]
+    excluded = [name for name in names if name in EXCLUDED_REPOS]
+    names = [name for name in names if name not in EXCLUDED_REPOS]
+    report: dict[str, Any] = {
+        "schema": "ark.workspace-sync.v1",
+        "repos_root": str(repos_root),
+        "repo_base": repo_base,
+        "excluded": excluded,
+        "apply": bool(apply),
+        "repos": {},
+    }
+    if not names:
+        report.update({"ok": False, "code": "BLOCKED_REPO_LIST_EMPTY", "detail": "没有可同步的仓库"})
+        return report
+    ok = True
+    for name in names:
+        item = sync_one(
+            name,
+            repos_root=repos_root,
+            repo_base=repo_base,
+            timeout=timeout,
+            apply=bool(apply),
+            force=bool(force),
+        )
+        report["repos"][name] = item
+        ok = ok and bool(item.get("ok"))
+    report["ok"] = ok
+    report["code"] = "OK" if ok else "BLOCKED_WORKSPACE_SYNC"
+    return report
+
+
+def run(args: Any) -> int:
+    raw_root = str(getattr(args, "repos_root", "") or "").strip()
+    if raw_root:
+        repos_root = Path(raw_root).expanduser().resolve()
+    else:
+        workspace = Path(getattr(args, "workspace_root", "") or util.workspace_root()).expanduser().resolve()
+        repos_root = (workspace / "repos").resolve()
+    raw_repos = str(getattr(args, "repos", "") or "").split(",")
+    names = [item.strip() for item in raw_repos if item.strip()]
+    repo_base = str(getattr(args, "repo_base", "") or os.environ.get("ARK_REPO_BASE") or DEFAULT_REPO_BASE)
+    report = sync_many(
+        names,
+        repos_root=repos_root,
+        repo_base=repo_base,
+        timeout=float(getattr(args, "timeout", 180.0)),
+        apply=bool(getattr(args, "apply", False)),
+        force=bool(getattr(args, "force", False)),
+    )
+    if report.get("excluded"):
+        util.info("workspace sync 不处理 ark-kb：知识查询只走 8091")
+    util.emit(report)
+    if report.get("code") == "BLOCKED_REPO_LIST_EMPTY":
+        return util.EXIT_USAGE
+    return util.EXIT_OK if report.get("ok") else util.EXIT_FAIL
