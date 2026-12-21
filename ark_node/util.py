@@ -252,8 +252,11 @@ def workspace_root() -> Path:
     if raw:
         return Path(raw).expanduser().resolve()
     if is_windows():
-        return Path(r"D:\zhsh\workspace").resolve()
-    return Path("/home/zhsh/workspace").resolve()
+        legacy = Path(r"D:\zhsh\workspace")
+        if legacy.exists():
+            return legacy.resolve()
+        return (Path.home() / "workspace").resolve()
+    return (Path.home() / "workspace").resolve()
 
 
 def repo_root() -> Path:
