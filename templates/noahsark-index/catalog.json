@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.9.29",
+  "version": "2.9.30",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
@@ -1462,7 +1462,7 @@
           "kind": "git",
           "title": "知识客户端与回写契约",
           "status": "available",
-          "version": "main@79ee3d0100cd",
+          "version": "main@0c5c9e9bde5c",
           "roles": [
             "coordinator",
             "node-executor",
@@ -1475,7 +1475,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "docs/kb-sync.md",
-          "commit": "79ee3d0100cd52d0d12d3a6de8761cbc1d5bf0db",
+          "commit": "0c5c9e9bde5c7ca5f707954f4127dfef3971c8e2",
           "summary": "查询、knowledge upload、审核后入库与增量索引的契约；工具入口 tools/kb.py。"
         },
         {
@@ -1668,7 +1668,7 @@
           "kind": "git",
           "title": "知识账本",
           "status": "available",
-          "version": "main@79ee3d0100cd",
+          "version": "main@0c5c9e9bde5c",
           "roles": [
             "coordinator",
             "knowledge-curator"
@@ -1676,7 +1676,7 @@
           "requires": [],
           "git": "zjashanda/ark-kb",
           "file": "registry/skills.json",
-          "commit": "79ee3d0100cd52d0d12d3a6de8761cbc1d5bf0db",
+          "commit": "0c5c9e9bde5c7ca5f707954f4127dfef3971c8e2",
           "summary": "全部仓库与技能条目账本（含内部/项目级技能），是检索入口而非发布集。"
         },
         {
@@ -1729,13 +1729,13 @@
           "kind": "git",
           "title": "burner · 烧录工具集",
           "status": "available",
-          "version": "main@da3c4e7a765b",
+          "version": "main@bdfa7f095cc8",
           "roles": [
             "hardware-bench"
           ],
           "requires": [],
           "git": "zjashanda/burner",
-          "commit": "da3c4e7a765b10888677c8fde49a14dd2b307999",
+          "commit": "bdfa7f095cc80fad3abd3b8c4ad89fa36b0db57c",
           "summary": "核心烧录流水线，已吸收 tcl-device-autoburn 与 burn_bundle 两个入口。"
         },
         {
@@ -1743,13 +1743,13 @@
           "kind": "git",
           "title": "lstest · 测试与语音验证",
           "status": "available",
-          "version": "main@d9e00d8d78d0",
+          "version": "main@a9704b6592ee",
           "roles": [
             "hardware-bench"
           ],
           "requires": [],
           "git": "zjashanda/lstest",
-          "commit": "d9e00d8d78d0e49bc27a719b2776651ee70de9b1",
+          "commit": "a9704b6592ee608d213e53634a046a4b67e63917",
           "summary": "唯一测试与语音验证实现；tool.log 为流水账，播报记音频名，开头登记数据/工具目录，机型能力用 profile.capabilities 声明。"
         },
         {
@@ -1885,13 +1885,13 @@
           "kind": "git",
           "title": "ark-kb · 知识库",
           "status": "available",
-          "version": "main@79ee3d0100cd",
+          "version": "main@0c5c9e9bde5c",
           "roles": [
             "knowledge-curator"
           ],
           "requires": [],
           "git": "zjashanda/ark-kb",
-          "commit": "79ee3d0100cd52d0d12d3a6de8761cbc1d5bf0db",
+          "commit": "0c5c9e9bde5c7ca5f707954f4127dfef3971c8e2",
           "summary": "知识账本与检索；写入前先过时间口径与必填字段校验。"
         },
         {
@@ -2379,7 +2379,7 @@
           "kind": "git",
           "title": "知识同步契约",
           "status": "available",
-          "version": "main@79ee3d0100cd",
+          "version": "main@0c5c9e9bde5c",
           "roles": [
             "knowledge-curator",
             "coordinator"
@@ -2389,7 +2389,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "docs/kb-sync.md",
-          "commit": "79ee3d0100cd52d0d12d3a6de8761cbc1d5bf0db",
+          "commit": "0c5c9e9bde5c7ca5f707954f4127dfef3971c8e2",
           "summary": "知识查询留痕、交付位与回流顺序。"
         },
         {
@@ -2397,7 +2397,7 @@
           "kind": "git",
           "title": "检查点契约",
           "status": "available",
-          "version": "main@79ee3d0100cd",
+          "version": "main@0c5c9e9bde5c",
           "roles": [
             "knowledge-curator"
           ],
@@ -2406,7 +2406,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "schema/checkpoint.v1.json",
-          "commit": "79ee3d0100cd52d0d12d3a6de8761cbc1d5bf0db",
+          "commit": "0c5c9e9bde5c7ca5f707954f4127dfef3971c8e2",
           "summary": "ark.checkpoint.v1：事件驱动检查点。"
         },
         {
@@ -2414,7 +2414,7 @@
           "kind": "git",
           "title": "交付位契约",
           "status": "available",
-          "version": "main@79ee3d0100cd",
+          "version": "main@0c5c9e9bde5c",
           "roles": [
             "knowledge-curator"
           ],
@@ -2423,7 +2423,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "schema/delivery.v1.json",
-          "commit": "79ee3d0100cd52d0d12d3a6de8761cbc1d5bf0db",
+          "commit": "0c5c9e9bde5c7ca5f707954f4127dfef3971c8e2",
           "summary": "ark.delivery.v1：归档/回流/回查三状态位。"
         },
         {
@@ -2431,7 +2431,7 @@
           "kind": "git",
           "title": "回流门禁",
           "status": "available",
-          "version": "main@79ee3d0100cd",
+          "version": "main@0c5c9e9bde5c",
           "roles": [
             "knowledge-curator"
           ],
@@ -2440,7 +2440,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "docs/reflow-gate.md",
-          "commit": "79ee3d0100cd52d0d12d3a6de8761cbc1d5bf0db",
+          "commit": "0c5c9e9bde5c7ca5f707954f4127dfef3971c8e2",
           "summary": "只允许 formal 回执回流，按 run_id 幂等。"
         }
       ]
@@ -2525,7 +2525,7 @@
           "kind": "git",
           "title": "资产搜索索引",
           "status": "available",
-          "version": "main@79ee3d0100cd",
+          "version": "main@0c5c9e9bde5c",
           "roles": [
             "knowledge-curator"
           ],
@@ -2535,7 +2535,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "docs/tts-library-index.md",
-          "commit": "79ee3d0100cd52d0d12d3a6de8761cbc1d5bf0db",
+          "commit": "0c5c9e9bde5c7ca5f707954f4127dfef3971c8e2",
           "summary": "只存 ID/键/SHA/作用域，不存音频本体。"
         },
         {
@@ -2569,7 +2569,7 @@
           "kind": "git",
           "title": "需求受理",
           "status": "available",
-          "version": "main@d9e00d8d78d0",
+          "version": "main@a9704b6592ee",
           "roles": [
             "coordinator",
             "hardware-bench"
@@ -2579,7 +2579,7 @@
           ],
           "git": "zjashanda/lstest",
           "file": "docs/voice-validation/new-project-feature-intake.md",
-          "commit": "d9e00d8d78d0e49bc27a719b2776651ee70de9b1",
+          "commit": "a9704b6592ee608d213e53634a046a4b67e63917",
           "summary": "新项目/新特性需求如何转成可验证用例。"
         },
         {
@@ -2587,7 +2587,7 @@
           "kind": "git",
           "title": "受理模板说明",
           "status": "available",
-          "version": "main@d9e00d8d78d0",
+          "version": "main@a9704b6592ee",
           "roles": [
             "coordinator"
           ],
@@ -2596,7 +2596,7 @@
           ],
           "git": "zjashanda/lstest",
           "file": "docs/voice-validation/intake/README.md",
-          "commit": "d9e00d8d78d0e49bc27a719b2776651ee70de9b1",
+          "commit": "a9704b6592ee608d213e53634a046a4b67e63917",
           "summary": "受理模板与字段说明。"
         },
         {
@@ -2604,7 +2604,7 @@
           "kind": "git",
           "title": "验证包索引",
           "status": "available",
-          "version": "main@d9e00d8d78d0",
+          "version": "main@a9704b6592ee",
           "roles": [
             "hardware-bench"
           ],
@@ -2613,7 +2613,7 @@
           ],
           "git": "zjashanda/lstest",
           "file": "docs/voice-validation/packs",
-          "commit": "d9e00d8d78d0e49bc27a719b2776651ee70de9b1",
+          "commit": "a9704b6592ee608d213e53634a046a4b67e63917",
           "summary": "按项目/能力组织的验证包。"
         }
       ]
@@ -2629,7 +2629,7 @@
           "kind": "git",
           "title": "运行与状态",
           "status": "available",
-          "version": "main@d9e00d8d78d0",
+          "version": "main@a9704b6592ee",
           "roles": [
             "coordinator",
             "hardware-bench"
@@ -2639,7 +2639,7 @@
           ],
           "git": "zjashanda/lstest",
           "file": "README.md",
-          "commit": "d9e00d8d78d0e49bc27a719b2776651ee70de9b1",
+          "commit": "a9704b6592ee608d213e53634a046a4b67e63917",
           "summary": "运行命令、日志位置与状态口径。"
         },
         {
@@ -2647,7 +2647,7 @@
           "kind": "git",
           "title": "结果统计",
           "status": "available",
-          "version": "main@d9e00d8d78d0",
+          "version": "main@a9704b6592ee",
           "roles": [
             "coordinator"
           ],
@@ -2656,7 +2656,7 @@
           ],
           "git": "zjashanda/lstest",
           "file": "scripts/result_stats.py",
-          "commit": "d9e00d8d78d0e49bc27a719b2776651ee70de9b1",
+          "commit": "a9704b6592ee608d213e53634a046a4b67e63917",
           "summary": "从结果目录汇总轮次与通过率。"
         }
       ]
