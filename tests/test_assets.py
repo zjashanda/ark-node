@@ -154,6 +154,38 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "SHA256_MISMATCH")
 
 
+    def test_fetch_stages_temp_on_target_filesystem(self) -> None:
+        payload = b"tool-bytes"
+        digest = hashlib.sha256(payload).hexdigest()
+        entry = {
+            "id": "arcs-cskburn",
+            "version": "2.0.9",
+            "file": "cskburn",
+            "bytes": len(payload),
+            "sha256": digest,
+            "oss_key": f"noahsark/assets/blobs/{digest[:2]}/{digest}/cskburn",
+            "oss_url": "",
+        }
+        seen = {}
+        real_tmp = tempfile.TemporaryDirectory
+
+        def recording_tmp(*args, **kwargs):
+            seen["dir"] = kwargs.get("dir")
+            return real_tmp(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def fake_download(url, headers, destination, timeout=120.0):
+                destination.write_bytes(payload)
+                return digest, len(payload)
+
+            with mock.patch.object(assets, "_request", return_value=(200, entry)):
+                with mock.patch.object(assets, "_download", side_effect=fake_download):
+                    with mock.patch.object(
+                        assets.tempfile, "TemporaryDirectory", side_effect=recording_tmp
+                    ):
+                        assets.fetch(args(id="arcs-cskburn", dest=tmp))
+        self.assertEqual(Path(seen["dir"]), Path(tmp) / "arcs-cskburn" / "2.0.9")
+
 class PromoteTests(unittest.TestCase):
     def test_promote_publishes_after_verifying_staged_object(self) -> None:
         payload = b"staged-bytes"

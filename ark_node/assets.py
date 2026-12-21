@@ -350,15 +350,15 @@ def fetch(args: Any) -> dict:
     url = _text(entry.get("oss_url")) or (OBJECT_BASE.rstrip("/") + "/" + _text(entry.get("oss_key")))
     dest_root = Path(str(getattr(args, "dest", "") or ".")).expanduser()
     target = dest_root / asset_id / _text(entry.get("version")) / _text(entry.get("file"))
-    with tempfile.TemporaryDirectory() as tmp:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         tmp_file = Path(tmp) / "download.bin"
         actual, size = _download(url, {}, tmp_file, timeout=max(timeout, 120.0))
         if actual != sha256:
             raise AssetError("SHA256_MISMATCH", f"downloaded {actual[:12]} != registry {sha256[:12]}")
         if int(entry.get("bytes") or 0) and size != int(entry["bytes"]):
             raise AssetError("BYTES_MISMATCH", f"downloaded {size} != registry {entry['bytes']}")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp_file.replace(target)
+        os.replace(tmp_file, target)
     return {
         "schema": "ark.asset-fetch-result.v1",
         "ok": True,
