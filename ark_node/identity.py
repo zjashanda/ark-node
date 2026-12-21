@@ -255,6 +255,7 @@ def resolve(node_id: Optional[str] = None, root: Optional[str] = None,
         "role": role,
         "source": source,
         "root": work_root,
+        "paths": util.path_summary(),
         "resolved_at": util.now_display(),
     }
 

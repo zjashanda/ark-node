@@ -251,12 +251,85 @@ def workspace_root() -> Path:
     raw = os.environ.get("ARK_WORKSPACE_ROOT")
     if raw:
         return Path(raw).expanduser().resolve()
+    configured = configured_workspace_root()
+    if configured is not None:
+        return configured.resolve()
     if is_windows():
         legacy = Path(r"D:\zhsh\workspace")
         if legacy.exists():
             return legacy.resolve()
         return (Path.home() / "workspace").resolve()
     return (Path.home() / "workspace").resolve()
+
+
+WORKSPACE_CONFIG_SCHEMA = "ark.node-workspace.v1"
+
+
+def workspace_config_path() -> Path:
+    """节点工作区配置：``$ARK_NODE_HOME/workspace.json``（默认 ``~/.config/ark``）。"""
+    return home_dir() / "workspace.json"
+
+
+def configured_workspace_root() -> Path | None:
+    """读取节点级工作区根；缺失或损坏返回 None，不抛异常。"""
+    path = workspace_config_path()
+    try:
+        data = read_json(path)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw = str(data.get("workspace_root") or "").strip()
+    return Path(raw).expanduser() if raw else None
+
+
+def workspace_root_source() -> str:
+    """工作区根来源：env / config / legacy / platform-default。"""
+    if str(os.environ.get("ARK_WORKSPACE_ROOT") or "").strip():
+        return "env"
+    if configured_workspace_root() is not None:
+        return "config"
+    if is_windows() and Path(r"D:\zhsh\workspace").exists():
+        return "legacy"
+    return "platform-default"
+
+
+def path_advice() -> str:
+    return (
+        "设置 ARK_WORKSPACE_ROOT，或写 "
+        f"{workspace_config_path()} 的 workspace_root 字段"
+    )
+
+
+def path_summary() -> dict[str, Any]:
+    """一次输出节点全部关键路径，供智能体自检与回执引用。"""
+    root = workspace_root()
+    repos = (root / "repos").resolve()
+    tasks = (root / "tasks").resolve()
+    return {
+        "workspace_root": str(root),
+        "workspace_root_source": workspace_root_source(),
+        "repos_root": str(repos),
+        "task_root": str(tasks),
+        "workspace_config": str(workspace_config_path()),
+        "writable": {
+            "workspace_root": _writable(root),
+            "repos_root": _writable(repos),
+            "task_root": _writable(tasks),
+        },
+    }
+
+
+def _writable(path: Path) -> bool:
+    probe = path
+    while True:
+        if probe.exists():
+            break
+        parent = probe.parent
+        if parent == probe:
+            return False
+        probe = parent
+    return os.access(probe, os.W_OK | os.X_OK)
 
 
 def repo_root() -> Path:

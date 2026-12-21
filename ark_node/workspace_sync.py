@@ -263,6 +263,8 @@ def sync_many(
     report: dict[str, Any] = {
         "schema": "ark.workspace-sync.v1",
         "repos_root": str(repos_root),
+        "workspace_root": str(util.workspace_root()),
+        "workspace_root_source": util.workspace_root_source(),
         "repo_base": repo_base,
         "excluded": excluded,
         "apply": bool(apply),
@@ -273,14 +275,27 @@ def sync_many(
         return report
     ok = True
     for name in names:
-        item = sync_one(
-            name,
-            repos_root=repos_root,
-            repo_base=repo_base,
-            timeout=timeout,
-            apply=bool(apply),
-            force=bool(force),
-        )
+        try:
+            item = sync_one(
+                name,
+                repos_root=repos_root,
+                repo_base=repo_base,
+                timeout=timeout,
+                apply=bool(apply),
+                force=bool(force),
+            )
+        except OSError as error:
+            item = {
+                "name": name,
+                "ok": False,
+                "action": "blocked",
+                "code": "BLOCKED_WORKSPACE_UNWRITABLE",
+                "detail": (
+                    f"仓库根不可写：{repos_root}（来源 {util.workspace_root_source()}，原因 {error}）；"
+                    f"{util.path_advice()}"
+                ),
+                "target": str(repos_root / name),
+            }
         report["repos"][name] = item
         ok = ok and bool(item.get("ok"))
     report["ok"] = ok

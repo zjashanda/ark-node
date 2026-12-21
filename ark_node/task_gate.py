@@ -139,7 +139,20 @@ def create_task(
     task_json = task_dir / "task.json"
     if task_json.is_file() and not force:
         raise TaskGateError("BLOCKED_TASK_EXISTS", f"任务已存在：{task_dir}；如需修复注册请加 --force")
-    task_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        task_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        from . import util as _util
+        raise TaskGateError(
+            "BLOCKED_WORKDIR_POLICY",
+            f"任务根不可写：{task_root}（来源 {_util.workspace_root_source()}，原因 {error}）；"
+            f"{_util.path_advice()}，或显式传 --root",
+            {
+                "task_root": str(task_root),
+                "workspace_root_source": _util.workspace_root_source(),
+                "workspace_config": str(_util.workspace_config_path()),
+            },
+        ) from error
     for name in REQUIRED_DIRS:
         (task_dir / name).mkdir(parents=True, exist_ok=True)
     plan = task_dir / "plan.md"
