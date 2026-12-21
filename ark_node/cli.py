@@ -312,6 +312,57 @@ def build_parser() -> argparse.ArgumentParser:
     ws_sync.add_argument("--force", action="store_true", help="本地版本相同也重新校验并修复缺失文件")
     ws_sync.add_argument("--json", action="store_true")
 
+    # ---------------------------------------------------------- asset
+    asset = sub.add_parser("asset", help="工具资产：intake / fetch / promote")
+    asset_sub = asset.add_subparsers(dest="asset_command", metavar="<action>")
+
+    intake = asset_sub.add_parser("intake", help="上传到 8090 staging 并提交 8091 入库申请")
+    intake.add_argument("--file", required=True)
+    intake.add_argument("--id", default=None)
+    intake.add_argument("--kind", default="tool",
+                        choices=["tool", "firmware", "package", "dataset", "script"])
+    intake.add_argument("--version", default=None)
+    intake.add_argument("--tier", default="knowledge", choices=["knowledge", "burner"])
+    intake.add_argument("--usage", required=True)
+    intake.add_argument("--platform", default="")
+    intake.add_argument("--target-chip", default="")
+    intake.add_argument("--interpreter", default="")
+    intake.add_argument("--entrypoint", default="")
+    intake.add_argument("--dependency", action="append")
+    intake.add_argument("--source", default="")
+    intake.add_argument("--issue", default="")
+    intake.add_argument("--agent", default="")
+    intake.add_argument("--node", default=None)
+    intake.add_argument("--scope", default="")
+    intake.add_argument("--approved-by", default="")
+    intake.add_argument("--approved-at", default="")
+    intake.add_argument("--storage-api", default=None)
+    intake.add_argument("--knowledge-api", default=None)
+    intake.add_argument("--token", default=None)
+    intake.add_argument("--knowledge-token", default=None)
+    intake.add_argument("--timeout", type=float, default=60.0)
+    intake.add_argument("--json", action="store_true")
+
+    asset_fetch = asset_sub.add_parser("fetch", help="按 asset_id 取回已上架工具并校验 sha256")
+    asset_fetch.add_argument("--id", required=True)
+    asset_fetch.add_argument("--dest", default=".")
+    asset_fetch.add_argument("--node", default=None)
+    asset_fetch.add_argument("--knowledge-api", default=None)
+    asset_fetch.add_argument("--knowledge-token", default=None)
+    asset_fetch.add_argument("--timeout", type=float, default=60.0)
+    asset_fetch.add_argument("--json", action="store_true")
+
+    promote = asset_sub.add_parser("promote", help="发布侧：从 8090 取对象、写 OSS 并置 published")
+    promote.add_argument("--id", required=True)
+    promote.add_argument("--note", default="")
+    promote.add_argument("--node", default=None)
+    promote.add_argument("--storage-api", default=None)
+    promote.add_argument("--knowledge-api", default=None)
+    promote.add_argument("--token", default=None)
+    promote.add_argument("--knowledge-token", default=None)
+    promote.add_argument("--timeout", type=float, default=60.0)
+    promote.add_argument("--json", action="store_true")
+
     return parser
 
 
@@ -387,6 +438,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             from . import fetch as fetch_mod
 
             return fetch_mod.main(args.argv)
+        if args.command == "asset":
+            from . import assets
+            return assets.run(args)
         if args.command == "workspace":
             if getattr(args, "workspace_command", None) != "sync":
                 util.info("workspace requires a subcommand: sync")

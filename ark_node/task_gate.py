@@ -15,6 +15,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -203,7 +205,67 @@ def check_task(task_dir: str | Path, *, require_lstest: bool = True) -> dict[str
     for name in REQUIRED_DIRS:
         if not (path / name).is_dir():
             problems.append(f"缺少目录 {name}/")
+    guard = _run_task_guard(path)
+    if guard is not None and not guard.get("ok"):
+        for item in guard.get("errors") or []:
+            problems.append(
+                f"lstest task_guard: {item.get('code')}: {item.get('message')}")
     return {"ok": not problems, "task_dir": str(path), "problems": problems, "task": task}
+
+
+def _find_lstest_root(task_dir: Path) -> Path | None:
+    candidates: list[Path] = []
+    env_root = str(os.environ.get("LSTEST_ROOT") or "").strip()
+    if env_root:
+        candidates.append(Path(env_root))
+    bases: list[Path] = [task_dir, *task_dir.parents, Path(__file__).resolve().parents[2], Path.cwd()]
+    for base in bases:
+        candidates.extend((base / "repos" / "lstest", base / "lstest"))
+    seen: set[str] = set()
+    for candidate in candidates:
+        try:
+            root = candidate.expanduser().resolve()
+        except OSError:
+            continue
+        key = str(root)
+        if key in seen:
+            continue
+        seen.add(key)
+        if (root / "scripts" / "task_guard.py").is_file():
+            return root
+    return None
+
+
+def _run_task_guard(task_dir: Path) -> dict[str, Any] | None:
+    """Run lstest's start gate when the repository is available.
+
+    ark-node remains usable as a standalone package: if lstest is not found,
+    the registration gate still works and only the early script scan is skipped.
+    """
+    root = _find_lstest_root(task_dir)
+    if root is None:
+        return None
+    script = root / "scripts" / "task_guard.py"
+    try:
+        process = subprocess.run(
+            [sys.executable, str(script), "--task-dir", str(task_dir), "--json"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=30, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"ok": False, "errors": [{
+            "code": "TASK_GUARD_EXEC_FAILED", "message": str(error)}]}
+    text = (process.stdout or "").strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end < start:
+        return {"ok": False, "errors": [{
+            "code": "TASK_GUARD_BAD_OUTPUT", "message": (process.stderr or "")[-300:]}]}
+    try:
+        return json.loads(text[start:end + 1])
+    except ValueError:
+        return {"ok": False, "errors": [{
+            "code": "TASK_GUARD_BAD_OUTPUT", "message": (process.stderr or "")[-300:]}]}
 
 
 def require_task(task_dir: str | Path, *, require_lstest: bool = True) -> dict[str, Any]:

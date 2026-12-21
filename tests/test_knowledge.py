@@ -836,5 +836,36 @@ class LstestGateTests(unittest.TestCase):
         self.assertIsNone(result["lstest_gate"])
 
 
+class RegisteredToolGuardTests(unittest.TestCase):
+    def _fixture(self, tmp: str) -> tuple[Path, Path]:
+        root = Path(tmp)
+        assets = root / "repos" / "burner" / "assets"
+        assets.mkdir(parents=True)
+        payload = b"tool-bytes" * 200
+        (assets / "manifest.json").write_text(json.dumps({
+            "assets": [{
+                "id": "demo-tool",
+                "sha256": __import__("hashlib").sha256(payload).hexdigest(),
+                "tier": "burner",
+            }]
+        }), encoding="utf-8")
+        tool = root / "result" / "202601010000" / "demo-tool"
+        tool.parent.mkdir(parents=True)
+        tool.write_bytes(payload)
+        return root, tool
+
+    def test_registered_tool_bytes_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tool = self._fixture(tmp)
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge._reject_registered_tools(root, [tool], "execution-evidence")
+        self.assertEqual(caught.exception.code, "ASSET_ALREADY_REGISTERED")
+
+    def test_document_source_is_not_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tool = self._fixture(tmp)
+            knowledge._reject_registered_tools(root, [tool], "document")
+
+
 if __name__ == "__main__":
     unittest.main()

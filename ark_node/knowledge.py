@@ -671,6 +671,76 @@ def _preflight_execution_evidence(args: argparse.Namespace, files: list[Path]) -
     return report
 
 
+def _tool_registry_paths(root: Path) -> list[Path]:
+    """Locate tool registries without assuming a single workspace layout."""
+    candidates: list[Path] = []
+    for item in os.environ.get("ARK_TOOL_REGISTRIES", "").split(os.pathsep):
+        if item.strip():
+            candidates.append(Path(item.strip()).expanduser())
+    bases = [root, *root.parents, Path.cwd(), *Path.cwd().parents]
+    for base in bases:
+        candidates.append(base / "repos" / "burner" / "assets" / "manifest.json")
+        candidates.append(base / "contracts" / "knowledge" / "tool-registry.json")
+    paths: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if resolved in seen or not resolved.is_file():
+            continue
+        seen.add(resolved)
+        paths.append(resolved)
+    return paths
+
+
+def _reject_registered_tools(root: Path, file_paths: list[Path], source_kind: str) -> None:
+    """Refuse to re-upload bytes that are already a registered tool asset.
+
+    Tool identity is sha256, not the file name. A task that fetched an asset
+    must reference it through ``tool_refs``; copying it back into the evidence
+    batch would create a second blob and break provenance.
+    """
+    if str(source_kind or "").strip() != "execution-evidence":
+        return
+    registries = _tool_registry_paths(root)
+    if not registries:
+        return
+    index: dict[str, tuple[str, str]] = {}
+    for registry in registries:
+        try:
+            payload = json.loads(registry.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for asset in payload.get("assets") or []:
+            digest = str(asset.get("sha256") or "").lower()
+            if not digest:
+                continue
+            index.setdefault(
+                digest,
+                (str(asset.get("id") or ""), str(asset.get("tier") or "")),
+            )
+    if not index:
+        return
+    for path in file_paths:
+        try:
+            if path.stat().st_size < 1024:
+                continue
+            digest = _raw_sha256(path)
+        except OSError:
+            continue
+        hit = index.get(digest)
+        if not hit:
+            continue
+        raise KnowledgeError(
+            "ASSET_ALREADY_REGISTERED",
+            f"{path.name} 与已登记资产 {hit[0]}（tier={hit[1] or 'unset'}）字节一致；"
+            "不要重复上传工具，改用 tool_refs 引用 asset_id/sha256/oss_key",
+            "tool_registry",
+        )
+
+
 def _is_contract_stale(detail: str) -> bool:
     stale_codes = (
         "knowledge_client_update_required", "knowledge_upload_path_retired",
@@ -688,6 +758,7 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     root = Path(getattr(args, "root", ".")).expanduser().resolve()
     file_paths = _resolve_upload_paths(root, list(getattr(args, "files", None) or []))
     lstest_gate = _preflight_execution_evidence(args, file_paths)
+    _reject_registered_tools(root, file_paths, getattr(args, "source_kind", ""))
     files = [path.relative_to(root).as_posix() for path in file_paths]
     uploader = _find_uploader()
     storage_api = str(getattr(args, "api", None) or DEFAULT_STORAGE_API).rstrip("/")

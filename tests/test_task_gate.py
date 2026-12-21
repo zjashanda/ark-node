@@ -87,6 +87,16 @@ class TaskGateTests(unittest.TestCase):
             report_after = task_gate.check_task(payload["task_dir"])
             self.assertFalse(report_after["ok"])
 
+    def test_task_guard_blocks_task_local_serial(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = task_gate.create_task("T-106", root=tmp, issue_id="T-106")
+            task_dir = Path(result["task_dir"])
+            (task_dir / "work" / "run.py").write_text(
+                "import serial\nserial.Serial('/dev/ttyACM0')\n", encoding="utf-8")
+            report = task_gate.check_task(task_dir)
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("TASK_LOCAL_SERIAL" in item for item in report["problems"]))
+
 
 if __name__ == "__main__":
     unittest.main()
