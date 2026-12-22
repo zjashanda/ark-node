@@ -18,7 +18,7 @@
   "workdir": {
     "windows": "D:\\zhsh\\workspace\\tasks\\<tasks-id>\\",
     "linux": "$HOME/workspace/tasks/<tasks-id>/",
-    "macos": "/Users/zhsh/workspace/tasks/<tasks-id>/"
+    "macos": "$HOME/workspace/tasks/<tasks-id>/"
   },
   "agent_bootstrap": {
     "schema": "ark.agent-bootstrap.v1",
