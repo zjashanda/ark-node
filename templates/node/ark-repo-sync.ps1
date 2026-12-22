@@ -24,6 +24,8 @@ param(
     [switch]$InstallTask
 )
 
+$Repo = @($Repo | ForEach-Object { [string]$_ -split ',' } | Where-Object { $_ })
+
 if ([string]::IsNullOrWhiteSpace($Workspace)) {
     $dFixed = $false
     try {
