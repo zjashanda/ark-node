@@ -45,7 +45,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-VERSION = "1.8.8"
+VERSION = "1.8.9"
 MANIFEST_SCHEMA = "ark.agent-template.manifest.v1"
 PROFILE_SCHEMA = "ark.agent-profile.v1"
 REQUIRED_ROLES = ("template", "profile", "verifier")
@@ -145,7 +145,7 @@ EXPECTED_SUBDIRS = ["assets", "work", "logs", "result", "receipts"]
 EXPECTED_ROOT_FILES = ["plan.md", "manifest.json"]
 EXPECTED_TASK_ROOTS = {
     "task_root_windows": "D:\\zhsh\\workspace\\tasks",
-    "task_root_linux": "/home/zhsh/workspace/tasks",
+    "task_root_linux": "$HOME/workspace/tasks",
 }
 EXPECTED_WORKDIR_VIOLATION = "BLOCKED_WORKDIR_POLICY"
 EXPECTED_CHANNEL_VIOLATION = "BLOCKED_EXECUTION_CHANNEL"

@@ -217,13 +217,10 @@ def runtime_root(value: Optional[str] = None) -> Path:
     for candidate in workspace:
         if (candidate / "current.json").is_file():
             return candidate
-    legacy = (
-        Path(r"D:\zhsh\workspace\runtime")
-        if util.is_windows()
-        else Path("/home/zhsh/workspace/runtime")
-    )
-    if (legacy / "current.json").is_file():
-        return legacy.expanduser().resolve()
+    if util.is_windows():
+        legacy = Path(r"D:\zhsh\workspace\runtime")
+        if (legacy / "current.json").is_file():
+            return legacy.expanduser().resolve()
     explicit_root = os.environ.get("ARK_WORKSPACE_ROOT")
     if explicit_root:
         return (Path(explicit_root).expanduser() / "runtime").resolve()

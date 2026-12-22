@@ -52,8 +52,6 @@ function Get-RuntimeRoot {
     if ($env:OS -eq 'Windows_NT') {
         $legacy = 'D:\zhsh\workspace\runtime'
         if (Test-Path -LiteralPath (Join-Path $legacy 'current.json') -PathType Leaf) { return $legacy }
-    } elseif (Test-Path -LiteralPath '/home/zhsh/workspace/runtime/current.json' -PathType Leaf) {
-        return '/home/zhsh/workspace/runtime'
     }
     if ($env:HOME) { return [IO.Path]::GetFullPath((Join-Path $env:HOME 'workspace/runtime')) }
     return 'D:\zhsh\workspace\runtime'

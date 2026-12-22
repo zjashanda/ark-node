@@ -1,4 +1,4 @@
-# NoahsArk 智能体模板 v1.8.8
+# NoahsArk 智能体模板 v1.8.9
 
 **这份文件是给「新建一个 NoahsArk 智能体」的人（或智能体自己）读的执行草案。**
 读完之后你应该能独立完成：选角色 → 填 profile → 建 Multica Agent → 首次自检 → 交回执。
@@ -14,7 +14,7 @@
 | 项目 | 值 |
 |---|---|
 | 模板 schema | `ark.agent-template.v1` |
-| 模板版本 | `1.8.8` |
+| 模板版本 | `1.8.9` |
 | 配套机器可读配置 | `agent-profile.v1.json`（同目录） |
 | 配套校验器 | `verify-template.py`（同目录） |
 | 兼容 | `agent-profile.v1`，ark-node ≥ 0.1.0 |
@@ -163,7 +163,7 @@
 | 平台 | 任务根 | 每个任务的目录 |
 |---|---|---|
 | Windows | `D:\zhsh\workspace\tasks` | `D:\zhsh\workspace\tasks\<tasks-id>\` |
-| Linux | `/home/zhsh/workspace/tasks` | `/home/zhsh/workspace/tasks/<tasks-id>/` |
+| Linux | `$HOME/workspace/tasks` | `$HOME/workspace/tasks/<tasks-id>/` |
 
 `<tasks-id>` 是**任务标识**，不是时间戳：有 Multica issue 就用 issue 标识，没有 issue 才用唯一任务 ID。
 一个任务一个 `<tasks-id>`，不共享、不复用别人的目录。
@@ -243,7 +243,7 @@ YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG] 正文 [k=v ...]
 
 **代码仓库（唯一位置，禁止在任务目录复制）**
 
-- Windows：`D:\zhsh\workspace\repos\<仓库名>\`；Linux：`/home/zhsh/workspace/repos/<仓库名>/`
+- Windows：`D:\zhsh\workspace\repos\<仓库名>\`；Linux：`$HOME/workspace/repos/<仓库名>/`
 - 开工前必须执行同步门禁：`D:\zhsh\workspace\tools\ark-repo-sync.ps1 -Repo lstest,ark-kb,burner,ark-node`
 - 锚定版本取 OSS `noahsark/index.json` 的 `source_commit`；HEAD 不一致即 `BLOCKED_STALE_REPO`，禁止用旧代码执行
 - A 通道：git 直连（HTTP/1.1、浅克隆、重试 3 次）；A 连续失败自动切 C 通道：读 `noahsark/repos/<仓库>/latest.json`，下载 bundle 并校验 sha256 后本地 clone
@@ -251,7 +251,7 @@ YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG] 正文 [k=v ...]
 
 **资产（音频/固件/工具包）**
 
-- 唯一位置：`D:\zhsh\workspace\assets\`（Linux `/home/zhsh/workspace/assets/`）
+- 唯一位置：`D:\zhsh\workspace\assets\`（Linux `$HOME/workspace/assets/`）
 - 音频只按语种分目录：`assets\audio\中文\`、`assets\audio\英文\`，文件平铺
 - 每个资产目录维护 `manifest.json`：`[{name, bytes, sha256, note}]`，取用后必须校验 sha256
 - 缺失时依次查 `assets\` → OSS → 委派可达节点取件；禁止直接结论「无法获取」
@@ -268,9 +268,9 @@ Linux  ：uname -s 含 Linux / $HOME 以 /home 开头
 
 | 用途 | Windows | Linux |
 |---|---|---|
-| 任务目录 | `D:\zhsh\workspace\tasks\<Issue 编号，如 NOAH-417；禁止 UUID>\` | `/home/zhsh/workspace/tasks/<Issue 编号，如 NOAH-417；禁止 UUID>/` |
-| 代码仓库 | `D:\zhsh\workspace\repos\<仓库>\` | `/home/zhsh/workspace/repos/<仓库>/` |
-| 资产 | `D:\zhsh\workspace\assets\` | `/home/zhsh/workspace/assets/` |
+| 任务目录 | `D:\zhsh\workspace\tasks\<Issue 编号，如 NOAH-417；禁止 UUID>\` | `$HOME/workspace/tasks/<Issue 编号，如 NOAH-417；禁止 UUID>/` |
+| 代码仓库 | `D:\zhsh\workspace\repos\<仓库>\` | `$HOME/workspace/repos/<仓库>/` |
+| 资产 | `D:\zhsh\workspace\assets\` | `$HOME/workspace/assets/` |
 | 同步门禁 | `ark-repo-sync.ps1` | `ark-repo-sync.sh` |
 
 - 判定结果与实际绝对路径写入 `plan.md` 和 `EXECUTION_CHECK`，并回读确认可写
@@ -1339,7 +1339,7 @@ normalization_profile
 | `runtime.model` | string | 工作区已注册模型 |
 | `runtime.max_concurrent_tasks` | int | 见第 3 节，`hardware-bench` 固定 1 |
 | `paths.task_root_windows` | string | `D:\zhsh\workspace\tasks`（常量） |
-| `paths.task_root_linux` | string | `/home/zhsh/workspace/tasks`（常量） |
+| `paths.task_root_linux` | string | `$HOME/workspace/tasks`（常量） |
 | `paths.task_dir_pattern` | string | `<tasks-id>`（常量） |
 | `paths.task_id_source` | string | issue 标识优先，否则唯一任务 ID |
 | `paths.subdirs` | array | 固定五个子目录 |

@@ -16,7 +16,7 @@
     },
     "paths": {
       "task_root_windows": "D:\\zhsh\\workspace\\tasks",
-      "task_root_linux": "/home/zhsh/workspace/tasks",
+      "task_root_linux": "$HOME/workspace/tasks",
       "task_dir_pattern": "<tasks-id>",
       "task_id_source": "multica-issue-id-first",
       "subdirs": [

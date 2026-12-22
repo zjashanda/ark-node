@@ -1,7 +1,7 @@
 {
   "schema": "ark.agent-profile.v1",
-  "profile_version": "1.8.8",
-  "template_version": "1.8.8",
+  "profile_version": "1.8.9",
+  "template_version": "1.8.9",
   "description": "NoahsArk 智能体实例配置：既是 schema（fields），也是可复制的默认实例（default）与按角色的预设（roles）。值里不允许出现任何凭据。",
   "default": {
     "schema": "ark.agent-profile.v1",
@@ -18,7 +18,7 @@
     },
     "paths": {
       "task_root_windows": "D:\\zhsh\\workspace\\tasks",
-      "task_root_linux": "/home/zhsh/workspace/tasks",
+      "task_root_linux": "$HOME/workspace/tasks",
       "task_dir_pattern": "<tasks-id>",
       "task_id_source": "multica-issue-id-first",
       "subdirs": [
@@ -316,7 +316,7 @@
       "gc_requires_approval": true
     },
     "compatibility": {
-      "template_version": "1.8.8",
+      "template_version": "1.8.9",
       "ark_node": ">=0.1.0",
       "skillhub_sync": ">=1.0.0",
       "asset_tools": ">=0.1.0"
@@ -455,7 +455,7 @@
     "paths.task_root_linux": {
       "type": "string",
       "required": true,
-      "const": "/home/zhsh/workspace/tasks"
+      "const": "$HOME/workspace/tasks"
     },
     "paths.task_dir_pattern": {
       "type": "string",

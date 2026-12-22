@@ -100,10 +100,10 @@ class TemplatePathTests(unittest.TestCase):
         self.assertEqual(self.paths["task_root_windows"], "D:\\zhsh\\workspace\\tasks")
         self.assertIn("D:\\zhsh\\workspace\\tasks\\<tasks-id>\\", self.text)
 
-    def test_linux_task_root_is_absolute_home_zhsh(self) -> None:
-        self.assertEqual(self.paths["task_root_linux"], "/home/zhsh/workspace/tasks")
-        self.assertIn("/home/zhsh/workspace/tasks/<tasks-id>/", self.text)
-        self.assertNotIn("$HOME/zhsh", self.text, "Linux 任务根必须写死绝对路径，不用 $HOME")
+    def test_linux_task_root_is_home_workspace(self) -> None:
+        self.assertEqual(self.paths["task_root_linux"], "$HOME/workspace/tasks")
+        self.assertIn("$HOME/workspace/tasks/<tasks-id>/", self.text)
+        self.assertNotIn("/home/zhsh", self.text, "Linux 任务根必须用 $HOME/workspace，禁止写死 /home/zhsh")
 
     def test_task_dir_is_identified_by_task_id_only(self) -> None:
         self.assertEqual(self.paths["task_dir_pattern"], "<tasks-id>")
@@ -329,19 +329,19 @@ class ExecutionChannelTests(unittest.TestCase):
 
     def test_linux_positive_examples_pass(self) -> None:
         commands = [
-            "ssh -T -o BatchMode=yes bszheng@linux-node.example 'hostname' > /home/zhsh/workspace/tasks/NOAH-64/logs/bsz.log 2>&1",
-            "ssh -T -o BatchMode=yes -p 10023 administrator@win-node-b.example whoami > /home/zhsh/workspace/tasks/NOAH-64/logs/pvm.log 2>&1",
-            "bash -c 'hostname' > /home/zhsh/workspace/tasks/NOAH-64/logs/local.log 2>&1",
+            "ssh -T -o BatchMode=yes bszheng@linux-node.example 'hostname' > $HOME/workspace/tasks/NOAH-64/logs/bsz.log 2>&1",
+            "ssh -T -o BatchMode=yes -p 10023 administrator@win-node-b.example whoami > $HOME/workspace/tasks/NOAH-64/logs/pvm.log 2>&1",
+            "bash -c 'hostname' > $HOME/workspace/tasks/NOAH-64/logs/local.log 2>&1",
         ]
         for command in commands:
             self.assertEqual(self._reasons("linux", command), [], command)
 
     def test_linux_negative_examples_fail(self) -> None:
         cases = {
-            "ssh bszheng@linux-node.example hostname > /home/zhsh/workspace/tasks/NOAH-64/logs/a.log 2>&1": "-T",
-            "ssh -T bszheng@linux-node.example hostname > /home/zhsh/workspace/tasks/NOAH-64/logs/a.log 2>&1": "BatchMode=yes",
-            "bash -i > /home/zhsh/workspace/tasks/NOAH-64/logs/a.log 2>&1": "bash -i",
-            "sshpass -p x ssh host hostname > /home/zhsh/workspace/tasks/NOAH-64/logs/a.log 2>&1": "sshpass -p",
+            "ssh bszheng@linux-node.example hostname > $HOME/workspace/tasks/NOAH-64/logs/a.log 2>&1": "-T",
+            "ssh -T bszheng@linux-node.example hostname > $HOME/workspace/tasks/NOAH-64/logs/a.log 2>&1": "BatchMode=yes",
+            "bash -i > $HOME/workspace/tasks/NOAH-64/logs/a.log 2>&1": "bash -i",
+            "sshpass -p x ssh host hostname > $HOME/workspace/tasks/NOAH-64/logs/a.log 2>&1": "sshpass -p",
         }
         for command, token in cases.items():
             reasons = self._reasons("linux", command)

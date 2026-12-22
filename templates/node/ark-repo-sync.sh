@@ -15,7 +15,7 @@
 
 set -u
 
-WORKSPACE="${ARK_WORKSPACE:-/home/zhsh/workspace}"
+WORKSPACE="${ARK_WORKSPACE:-$HOME/workspace}"
 INDEX_URL="${ARK_INDEX_URL:-https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json}"
 REPO_BASE="${ARK_REPO_BASE:-https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/repos}"
 LOG_DIR="$WORKSPACE/logs"
