@@ -32,8 +32,8 @@ NoahsArk 知识库的**只读**局域网查询页，给人看，不提供任何�
 
 ```sh
 systemctl --user stop noahsark-knowledge-ui
-cp app.py index.html /home/zhsh/workspace/services/noahsark-knowledge-ui/
-python3 -m py_compile /home/zhsh/workspace/services/noahsark-knowledge-ui/app.py
+cp app.py index.html /home/bszheng/ark-servers/services/knowledge-ui-8092/
+python3 -m py_compile /home/bszheng/ark-servers/services/knowledge-ui-8092/app.py
 systemctl --user start noahsark-knowledge-ui
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8092/api/healthz
 ```
