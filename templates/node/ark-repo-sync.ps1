@@ -20,6 +20,7 @@ param(
     [switch]$AllowClone,
     [switch]$AllowGit,
     [switch]$Force,
+    [switch]$SkipSelfUpdate,
     [switch]$InstallTask
 )
 
@@ -93,7 +94,7 @@ if (-not $CheckOnly -and -not $Force) {
     }
 }
 
-if (-not $CheckOnly) { Sync-Self $PSCommandPath }
+if (-not $CheckOnly -and -not $SkipSelfUpdate) { Sync-Self $PSCommandPath }
 
 try {
     $index = (Invoke-WebRequest -Uri $IndexUrl -UseBasicParsing -TimeoutSec 30).Content | ConvertFrom-Json

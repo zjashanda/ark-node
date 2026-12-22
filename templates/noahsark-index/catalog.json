@@ -1492,8 +1492,8 @@
           ],
           "requires": [],
           "oss": "noahsark/tools/ark-repo-sync.ps1",
-          "sha256": "bb9d40cf219d927b05ab86996857b73acc5720e1ec0a678bf166a3f81ac74e86",
-          "size": 17013,
+          "sha256": "95a25db7074badecc5e929524d7ffe0224b90364c57742d362aba68ebb2df8a0",
+          "size": 17068,
           "summary": "节点仓库同步与版本门禁：D OSS tarball → C bundle → A git（仅显式 -AllowGit）；默认 ark-node/lstest/burner/usb-tree 四仓，缺目录补拉，当天已同步零网络跳过，-Force 强制复查；.lkg 留 1 份、缓存留 3 个。"
         },
         {
