@@ -12,16 +12,33 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Workspace = "D:\zhsh\workspace",
-    [string[]]$Repo = @("ark-node", "lstest", "burner"),
+    [string]$Workspace = "",
+    [string[]]$Repo = @("ark-node", "lstest", "burner", "usb-tree"),
     [string]$IndexUrl = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json",
     [string]$RepoBaseUrl = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/repos",
     [switch]$CheckOnly,
     [switch]$AllowClone,
     [switch]$AllowGit,
+    [switch]$Force,
     [switch]$InstallTask
 )
 
+if ([string]::IsNullOrWhiteSpace($Workspace)) {
+    $dFixed = $false
+    try {
+        $dFixed = ([System.IO.DriveInfo]::new("D")).DriveType -eq [System.IO.DriveType]::Fixed
+    } catch {
+        $dFixed = $false
+    }
+    if ($dFixed) {
+        $Workspace = "D:\zhsh\workspace"
+    } elseif ($env:USERPROFILE) {
+        $Workspace = Join-Path $env:USERPROFILE "workspace"
+    } else {
+        throw "cannot resolve workspace root: D: is not fixed and USERPROFILE is empty"
+    }
+}
+$null = New-Item -ItemType Directory -Path $Workspace -Force
 $ErrorActionPreference = "Continue"
 $ProgressPreference = "SilentlyContinue"
 $logDir = Join-Path $Workspace "logs"
@@ -59,6 +76,23 @@ function Sync-Self([string]$CurrentPath) {
     }
 }
 
+$reposRoot = Join-Path $Workspace "repos"
+$null = New-Item -ItemType Directory -Path $reposRoot -Force
+$statePath = Join-Path $reposRoot "last_sync.json"
+$today = Get-Date -Format "yyyy-MM-dd"
+
+if (-not $CheckOnly -and -not $Force) {
+    $missing = @($Repo | Where-Object { -not (Test-Path -LiteralPath (Join-Path $reposRoot $_)) })
+    if ($missing.Count -eq 0 -and (Test-Path -LiteralPath $statePath)) {
+        $state = $null
+        try { $state = Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $state = $null }
+        if ($state -and [string]$state.date -eq $today) {
+            Write-Log "SKIP already-synced-today $today (use -Force to re-check)"
+            exit 0
+        }
+    }
+}
+
 if (-not $CheckOnly) { Sync-Self $PSCommandPath }
 
 try {
@@ -71,9 +105,7 @@ try {
 $entries = @{}
 foreach ($item in $index.items) { if ($item.id) { $entries[[string]$item.id] = $item } }
 
-$reposRoot = Join-Path $Workspace "repos"
 $cacheRoot = Join-Path $reposRoot "_cache"
-$null = New-Item -ItemType Directory -Path $reposRoot -Force
 $null = New-Item -ItemType Directory -Path $cacheRoot -Force
 
 function Invoke-Git([string[]]$GitArgs) {
@@ -308,9 +340,34 @@ if ($InstallTask) {
     Write-Log "INSTALL-TASK $taskName registered (every 30 min)"
 }
 
+function Remove-OldArtifacts([string]$Root, [string]$Pattern, [int]$Keep) {
+    if (-not (Test-Path -LiteralPath $Root)) { return }
+    $items = @(Get-ChildItem -LiteralPath $Root -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like $Pattern } |
+        Sort-Object LastWriteTime -Descending)
+    if ($items.Count -gt $Keep) {
+        $items | Select-Object -Skip $Keep | ForEach-Object {
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+foreach ($name in $Repo) {
+    Remove-OldArtifacts (Join-Path $reposRoot ".lkg") "$name-*" 1
+    Remove-OldArtifacts $cacheRoot "$name-*" 3
+}
+
 if ($failed -gt 0) {
     Write-Log "GATE BLOCKED_STALE_REPO failed=$failed"
     exit 2
 }
+$state = [ordered]@{ date = $today; repos = [ordered]@{} }
+foreach ($name in $Repo) {
+    $versionFile = Join-Path (Join-Path $reposRoot $name) ".ark_version"
+    if (Test-Path -LiteralPath $versionFile) {
+        $state.repos[$name] = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+    }
+}
+$state | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $statePath -Encoding UTF8
 Write-Log "GATE PASS"
 exit 0

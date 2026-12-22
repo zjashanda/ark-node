@@ -9,7 +9,8 @@
 #   sh ark-repo-sync.sh                  # 同步默认仓库
 #   sh ark-repo-sync.sh lstest ark-kb    # 指定仓库
 #   sh ark-repo-sync.sh --check          # 只校验不拉取
-#   sh ark-repo-sync.sh --install-task   # 注册 cron 每 30 分钟自动同步
+#   sh ark-repo-sync.sh --force          # 忽略当天去重，强制复查
+#   sh ark-repo-sync.sh --install-task   # 注册 cron 每 30 分钟触发（脚本内部按天去重）
 #
 # 退出码：0 通过；2 A/C 均失败；4 索引不可读；5 缺少 git
 
@@ -24,18 +25,20 @@ REPOS_ROOT="$WORKSPACE/repos"
 CACHE_ROOT="$REPOS_ROOT/_cache"
 
 CHECK_ONLY=0
+FORCE=0
 INSTALL_TASK=0
 REPOS=""
 
 for arg in "$@"; do
     case "$arg" in
         --check) CHECK_ONLY=1 ;;
+        --force) FORCE=1 ;;
         --install-task) INSTALL_TASK=1 ;;
         -*) echo "unknown flag: $arg" >&2; exit 64 ;;
         *) REPOS="$REPOS $arg" ;;
     esac
 done
-[ -z "$REPOS" ] && REPOS="ark-node lstest burner"
+[ -z "$REPOS" ] && REPOS="ark-node lstest burner usb-tree"
 
 mkdir -p "$LOG_DIR" "$REPOS_ROOT" "$CACHE_ROOT"
 
@@ -47,6 +50,20 @@ log() {
 
 command -v git >/dev/null 2>&1 || { log "FATAL git-not-installed"; exit 5; }
 command -v python3 >/dev/null 2>&1 || { log "FATAL python3-not-installed"; exit 5; }
+
+STATE_FILE="$REPOS_ROOT/last_sync.json"
+TODAY="$(date '+%Y-%m-%d')"
+if [ "$CHECK_ONLY" -eq 0 ] && [ "$FORCE" -eq 0 ]; then
+    missing=0
+    for name in $REPOS; do
+        [ -d "$REPOS_ROOT/$name" ] || missing=1
+    done
+    if [ "$missing" -eq 0 ] && [ -f "$STATE_FILE" ] \
+        && grep -q "\"date\"[[:space:]]*:[[:space:]]*\"$TODAY\"" "$STATE_FILE"; then
+        log "SKIP already-synced-today $TODAY (use --force to re-check)"
+        exit 0
+    fi
+fi
 
 META_JSON="$(mktemp)"
 if ! curl -fsS --max-time 30 "$INDEX_URL" -o "$META_JSON"; then
@@ -296,6 +313,19 @@ done
 
 rm -f "$META_JSON"
 
+prune_artifacts() {
+    root="$1"; pattern="$2"; keep="$3"
+    [ -d "$root" ] || return 0
+    ls -1dt "$root"/$pattern 2>/dev/null | tail -n +$((keep + 1)) | while read -r victim; do
+        [ -n "$victim" ] && rm -rf "$victim"
+    done
+}
+
+for name in $REPOS; do
+    prune_artifacts "$REPOS_ROOT/.lkg" "$name-*" 1
+    prune_artifacts "$CACHE_ROOT" "$name-*" 3
+done
+
 if [ "$INSTALL_TASK" -eq 1 ]; then
     install_task
 fi
@@ -304,5 +334,17 @@ if [ "$failed" -gt 0 ]; then
     log "GATE BLOCKED_STALE_REPO failed=$failed"
     exit 2
 fi
+{
+    printf '{\n  "date": "%s",\n  "repos": {\n' "$TODAY"
+    first=1
+    for name in $REPOS; do
+        version_file="$REPOS_ROOT/$name/.ark_version"
+        [ -f "$version_file" ] || continue
+        [ "$first" -eq 1 ] || printf ',\n'
+        first=0
+        printf '    "%s": "%s"' "$name" "$(tr -d '\r\n' < "$version_file")"
+    done
+    printf '\n  }\n}\n'
+} > "$STATE_FILE"
 log "GATE PASS"
 exit 0

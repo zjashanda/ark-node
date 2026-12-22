@@ -1,6 +1,6 @@
 """OSS-first workspace repository sync.
 
-The workspace repositories (``ark-node``, ``lstest``, ``burner``) are treated
+The workspace repositories (``ark-node``, ``lstest``, ``burner``, ``usb-tree``) are treated
 as a replaceable *base*.  A node downloads the exact package published on OSS,
 verifies the tarball SHA-256 and (when published) every file's bytes/sha256,
 stages it and atomically swaps it into ``<workspace>/repos/<name>``.  Task
@@ -30,8 +30,11 @@ from . import util
 DEFAULT_REPO_BASE = (
     "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/repos"
 )
-DEFAULT_REPOS = ("ark-node", "lstest", "burner")
+DEFAULT_REPOS = ("ark-node", "lstest", "burner", "usb-tree")
 EXCLUDED_REPOS = ("ark-kb",)
+SYNC_STATE_FILE = "last_sync.json"
+LKG_KEEP = 1
+CACHE_KEEP = 3
 
 
 class WorkspaceSyncError(RuntimeError):
@@ -124,6 +127,74 @@ def _verify_tree(root: Path, files: list[dict[str, Any]]) -> list[str]:
     return problems
 
 
+def _sync_state_path(repos_root: Path) -> Path:
+    return repos_root / SYNC_STATE_FILE
+
+
+def _read_sync_state(repos_root: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(_sync_state_path(repos_root).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _write_sync_state(repos_root: Path, name: str, detail: dict[str, Any]) -> None:
+    state = _read_sync_state(repos_root)
+    repos = state.get("repos")
+    if not isinstance(repos, dict):
+        repos = {}
+    item = dict(detail)
+    item["date"] = util.now_local().strftime("%Y-%m-%d")
+    item["updated_at"] = util.now_display()
+    repos[name] = item
+    state.update({
+        "schema": "ark.workspace-sync-state.v1",
+        "updated_at": util.now_display(),
+        "repos": repos,
+    })
+    path = _sync_state_path(repos_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
+
+
+def _daily_hit(repos_root: Path, name: str) -> dict[str, Any] | None:
+    item = (_read_sync_state(repos_root).get("repos") or {}).get(name)
+    if not isinstance(item, dict):
+        return None
+    if item.get("date") != util.now_local().strftime("%Y-%m-%d"):
+        return None
+    target = repos_root / name
+    if not target.is_dir() or _read_stamp(target) != str(item.get("commit") or ""):
+        return None
+    return item
+
+
+def _prune_dir(path: Path, pattern: str, keep: int) -> None:
+    if not path.is_dir():
+        return
+    items = sorted(
+        (item for item in path.glob(pattern) if item.exists()),
+        key=lambda item: item.stat().st_mtime,
+        reverse=True,
+    )
+    for item in items[keep:]:
+        if item.is_dir():
+            shutil.rmtree(item, ignore_errors=True)
+        else:
+            try:
+                item.unlink()
+            except OSError:
+                pass
+
+
+def _cleanup_install_artifacts(repos_root: Path, name: str) -> None:
+    _prune_dir(repos_root / ".lkg", f"{name}-*", LKG_KEEP)
+    _prune_dir(repos_root / ".cache", f"{name}-*.tar.gz", CACHE_KEEP)
+
+
 def _read_stamp(target: Path) -> str:
     path = target / ".ark_version"
     try:
@@ -207,6 +278,14 @@ def sync_one(
     if _read_stamp(target) == commit and not force:
         problems = _verify_tree(target, files) if files else []
         if not problems:
+            if apply:
+                _write_sync_state(repos_root, name, {
+                    "commit": commit,
+                    "tarball": tarball,
+                    "tarball_sha256": expected_sha,
+                    "action": "verified-up-to-date",
+                })
+                _cleanup_install_artifacts(repos_root, name)
             report.update({"ok": True, "action": "up-to-date", "code": "OK"})
             return report
         report["problems"] = problems
@@ -237,6 +316,13 @@ def sync_one(
             report.update({"code": "BLOCKED_PACKAGE_FILE_MISMATCH", "detail": "; ".join(problems[:20]), "action": "blocked", "problems": problems})
             return report
         installed = _install_staged(staging, target, repos_root / ".lkg", commit)
+        _write_sync_state(repos_root, name, {
+            "commit": commit,
+            "tarball": tarball,
+            "tarball_sha256": expected_sha,
+            "action": "installed",
+        })
+        _cleanup_install_artifacts(repos_root, name)
         report.update({"ok": True, "action": "installed", "code": "OK", **installed})
     except WorkspaceSyncError as exc:
         report.update({"code": exc.code, "detail": exc.detail, "action": "blocked"})
@@ -258,6 +344,8 @@ def sync_many(
     repos_root = repos_root.expanduser().resolve()
     repo_base = str(repo_base or os.environ.get("ARK_REPO_BASE") or DEFAULT_REPO_BASE)
     names = [str(name).strip() for name in names if str(name).strip()]
+    if not names:
+        names = list(DEFAULT_REPOS)
     excluded = [name for name in names if name in EXCLUDED_REPOS]
     names = [name for name in names if name not in EXCLUDED_REPOS]
     report: dict[str, Any] = {
@@ -271,10 +359,36 @@ def sync_many(
         "repos": {},
     }
     if not names:
-        report.update({"ok": False, "code": "BLOCKED_REPO_LIST_EMPTY", "detail": "没有可同步的仓库"})
+        report.update({"ok": False, "code": "BLOCKED_REPO_LIST_EMPTY", "detail": "no repositories to sync"})
+        return report
+    try:
+        repos_root.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        report.update({
+            "ok": False,
+            "code": "BLOCKED_WORKSPACE_UNWRITABLE",
+            "detail": (
+                f"repos root is not writable: {repos_root} "
+                f"(source {util.workspace_root_source()}, error {error}); {util.path_advice()}"
+            ),
+        })
         return report
     ok = True
     for name in names:
+        if apply and not force:
+            daily = _daily_hit(repos_root, name)
+            if daily is not None:
+                report["repos"][name] = {
+                    "name": name,
+                    "ok": True,
+                    "action": "daily-up-to-date",
+                    "code": "OK",
+                    "commit": daily.get("commit"),
+                    "tarball": daily.get("tarball"),
+                    "tarball_sha256": daily.get("tarball_sha256"),
+                    "target": str(repos_root / name),
+                }
+                continue
         try:
             item = sync_one(
                 name,
@@ -291,13 +405,23 @@ def sync_many(
                 "action": "blocked",
                 "code": "BLOCKED_WORKSPACE_UNWRITABLE",
                 "detail": (
-                    f"仓库根不可写：{repos_root}（来源 {util.workspace_root_source()}，原因 {error}）；"
-                    f"{util.path_advice()}"
+                    f"repos root is not writable: {repos_root} "
+                    f"(source {util.workspace_root_source()}, error {error}); {util.path_advice()}"
                 ),
                 "target": str(repos_root / name),
             }
         report["repos"][name] = item
         ok = ok and bool(item.get("ok"))
+    managed = set(names) | set(EXCLUDED_REPOS) | {".cache", ".staging", ".lkg", ".tmp"}
+    try:
+        extra = sorted(
+            item.name
+            for item in repos_root.iterdir()
+            if item.is_dir() and item.name not in managed and not item.name.startswith(".")
+        )
+    except OSError:
+        extra = []
+    report["extra"] = extra
     report["ok"] = ok
     report["code"] = "OK" if ok else "BLOCKED_WORKSPACE_SYNC"
     return report

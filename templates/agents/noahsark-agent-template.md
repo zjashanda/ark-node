@@ -1,4 +1,4 @@
-# NoahsArk 智能体模板 v1.8.9
+# NoahsArk 智能体模板 v1.8.10
 
 **这份文件是给「新建一个 NoahsArk 智能体」的人（或智能体自己）读的执行草案。**
 读完之后你应该能独立完成：选角色 → 填 profile → 建 Multica Agent → 首次自检 → 交回执。
@@ -14,7 +14,7 @@
 | 项目 | 值 |
 |---|---|
 | 模板 schema | `ark.agent-template.v1` |
-| 模板版本 | `1.8.9` |
+| 模板版本 | `1.8.10` |
 | 配套机器可读配置 | `agent-profile.v1.json`（同目录） |
 | 配套校验器 | `verify-template.py`（同目录） |
 | 兼容 | `agent-profile.v1`，ark-node ≥ 0.1.0 |
@@ -244,10 +244,11 @@ YYYY-MM-DD HH:MM:SS,mmm - LEVEL - [TAG] 正文 [k=v ...]
 **代码仓库（唯一位置，禁止在任务目录复制）**
 
 - Windows：`D:\zhsh\workspace\repos\<仓库名>\`；Linux：`$HOME/workspace/repos/<仓库名>/`
-- 开工前必须执行同步门禁：`D:\zhsh\workspace\tools\ark-repo-sync.ps1 -Repo lstest,ark-kb,burner,ark-node`
+- 开工前必须执行同步门禁：`ark-node workspace sync --apply`。当天已成功同步会自动跳过，不重复下载；发布后需要强制追版本时用 `--force`。
+- 同步清单固定为 `ark-node`、`lstest`、`burner`、`usb-tree`；普通节点不同步 `ark-kb`，知识查询只走 8091。缺仓库或本地目录被删时，同步会按 OSS `latest.json` 自动重建。
+- 节点还没有 `ark-node` 时，先从 OSS `noahsark/tools/manifest.json` 取 `ark-repo-sync.ps1` / `ark-repo-sync.sh`，校验 sha256 后执行；接入完成后统一改用 `ark-node workspace sync --apply`。
 - 锚定版本取 OSS `noahsark/index.json` 的 `source_commit`；HEAD 不一致即 `BLOCKED_STALE_REPO`，禁止用旧代码执行
-- A 通道：git 直连（HTTP/1.1、浅克隆、重试 3 次）；A 连续失败自动切 C 通道：读 `noahsark/repos/<仓库>/latest.json`，下载 bundle 并校验 sha256 后本地 clone
-- 节点计划任务 `NoahsArk-Repo-Sync` 每 30 分钟自动 A+C，云端发布后节点自动追到锚定版本
+- 默认每天同步一次，由 `repos/last_sync.json` 去重；紧急发布显式 `--force`。不存在“每 30 分钟自动同步”的隐含保障。
 
 **资产（音频/固件/工具包）**
 
@@ -373,11 +374,19 @@ python -m lstest.scripts.longrun start --name ota --work-dir work --infinite --d
 
 ### 端口/设备识别必须用 usb-tree
 
-判定端口与设备拓扑时，**必须用 usb-tree**（`repos/usb-tree`），禁止用 `Win32_SerialPort` 之类残缺枚举下结论：
+缺少 `repos/usb-tree` 时先执行 `ark-node workspace sync --repos usb-tree --apply`。禁止改用 `Win32_SerialPort`、`pyudev` 或 `ls /dev/ttyUSB*` 自行推断。
+
+```powershell
+# Windows（默认工作区；D: 是固定盘时）
+& "D:\zhsh\workspace\repos\usb-tree\scripts\usbTree-cli.exe"
+```
 
 ```bash
-python -m usb_tree            # 或在 repos/usb-tree 下按 README 执行
+# Linux
+python3 "$HOME/workspace/repos/usb-tree/scripts/usbTree-linux.py"
 ```
+
+缺少 `repos/usb-tree` 时先执行 `ark-node workspace sync --repos usb-tree --apply`。禁止改用 `Win32_SerialPort`、`pyudev` 或 `ls /dev/ttyUSB*` 自行推断。
 
 原因：`Win32_SerialPort` 只列注册为串口设备的端口，CH344 的 B/D 口会被漏掉，
 据此判断会得出「端口变了/板子掉了」的错误结论（已实际踩过）。

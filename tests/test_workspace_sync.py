@@ -75,6 +75,38 @@ class WorkspaceSyncTests(unittest.TestCase):
             finally:
                 server.shutdown()
 
+    def test_sync_many_skips_network_after_same_day_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            serving = Path(tmp) / "serving"
+            (serving / "repos" / "demo").mkdir(parents=True)
+            tarball = _build_package(serving / "repos" / "demo")
+            files = [
+                {"path": "bin/demo.txt", "bytes": 6, "sha256": _sha(b"hello\n")},
+                {"path": "README.md", "bytes": 13, "sha256": _sha(b"demo package\n")},
+            ]
+            meta = {
+                "commit": "abc123def456",
+                "tarball": tarball.name,
+                "tarball_sha256": _sha(tarball.read_bytes()),
+                "tarball_bytes": tarball.stat().st_size,
+                "files": files,
+            }
+            (serving / "repos" / "demo" / "latest.json").write_text(json.dumps(meta), encoding="utf-8")
+            server, base = self._serve(serving)
+            repos = Path(tmp) / "repos"
+            try:
+                first = workspace_sync.sync_many(["demo"], repos_root=repos, repo_base=base,
+                                                  timeout=5, apply=True, force=False)
+                self.assertTrue(first["ok"], first)
+            finally:
+                server.shutdown()
+            second = workspace_sync.sync_many(["demo"], repos_root=repos, repo_base=base,
+                                               timeout=5, apply=True, force=False)
+            self.assertTrue(second["ok"], second)
+            self.assertEqual(second["repos"]["demo"]["action"], "daily-up-to-date")
+            state = json.loads((repos / "last_sync.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["repos"]["demo"]["commit"], meta["commit"])
+
     def test_bad_tarball_sha_is_blocked(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             serving = Path(tmp) / "serving"

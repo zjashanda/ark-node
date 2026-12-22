@@ -293,7 +293,7 @@ def _sync_workspace(args: argparse.Namespace, policy: dict[str, Any]) -> dict[st
         report = {"schema": "ark.workspace-sync.v1", "status": "SKIPPED_BY_FLAG", "ok": None, "repos": {}}
         setattr(args, "_workspace_sync_report", report)
         return report
-    raw_names = policy.get("required_repos") or getattr(args, "required_repos", "") or "ark-node,lstest,burner"
+    raw_names = policy.get("required_repos") or getattr(args, "required_repos", "") or "ark-node,lstest,burner,usb-tree"
     names = raw_names.split(",") if isinstance(raw_names, str) else list(raw_names)
     raw_root = _arg(args, "repos_root")
     repos_root = Path(raw_root).expanduser().resolve() if raw_root else (util.workspace_root() / "repos").resolve()
@@ -796,7 +796,7 @@ def _local_namespace(args: argparse.Namespace, ctx: dict[str, Any]) -> argparse.
         local_platform=getattr(args, "local_platform", None),
         repos_root=_arg(args, "repos_root") or "repos",
         skip_repos=getattr(args, "skip_repos", False) is True,
-        required_repos=getattr(args, "required_repos", "ark-node,lstest,burner"),
+        required_repos=getattr(args, "required_repos", "ark-node,lstest,burner,usb-tree"),
         receipt_dir=getattr(args, "receipt_dir", None),
         backup_dir=getattr(args, "backup_dir", None),
         skip_receipt=True,

@@ -1,10 +1,10 @@
 {
   "schema": "ark.agent-template.manifest.v1",
   "name": "noahsark-agent-template",
-  "version": "1.8.9",
+  "version": "1.8.10",
   "channel": "immutable",
-  "source_version": "1.8.9",
-  "published_at": "2026-12-22 08:39:06",
+  "source_version": "1.8.10",
+  "published_at": "2026-12-22 10:00:00",
   "template_schema": "ark.agent-template.v1",
   "git": {
     "repo": "zjashanda/ark-node",
@@ -26,28 +26,28 @@
   "files": [
     {
       "path": "noahsark-agent-template.md",
-      "object": "noahsark/agent-template/v1.8.9/noahsark-agent-template.md",
+      "object": "noahsark/agent-template/v1.8.10/noahsark-agent-template.md",
       "role": "template",
-      "sha256": "c6aeb021ff08960e5aa0eab03352b65c6f3fcf4c5597651c74879ce7ae4d40ec",
-      "bytes": 86314
+      "sha256": "b22d1071b77248cf22c4d2eb4e19449f5f58ad6185082164042f61a8dff710c5",
+      "bytes": 86990
     },
     {
       "path": "agent-profile.v1.json",
-      "object": "noahsark/agent-template/v1.8.9/agent-profile.v1.json",
+      "object": "noahsark/agent-template/v1.8.10/agent-profile.v1.json",
       "role": "profile",
-      "sha256": "4b853b0aa93f8a047053a1b913be1e9d25df9515e2784b65504fd6081d4443f8",
-      "bytes": 42323
+      "sha256": "8463b457f5e76afd6a813471c69933fb47e27ab3cd6887d8dbd36a2b65878780",
+      "bytes": 42326
     },
     {
       "path": "verify-template.py",
-      "object": "noahsark/agent-template/v1.8.9/verify-template.py",
+      "object": "noahsark/agent-template/v1.8.10/verify-template.py",
       "role": "verifier",
-      "sha256": "faa8d71affe76aeb689b21d14bdf198fe6d3f7d6f81187d092731943bdd6d7ec",
-      "bytes": 55664
+      "sha256": "9c6e27e65bd96a4708d01724b5949d44101e823b47143f7aaeff79b7f3f0af38",
+      "bytes": 55665
     },
     {
       "path": "run-state.v1.json",
-      "object": "noahsark/agent-template/v1.8.9/run-state.v1.json",
+      "object": "noahsark/agent-template/v1.8.10/run-state.v1.json",
       "role": "schema",
       "sha256": "d9633c2277fc5017f925166867a98e0e903d67a44146355202ad7bdca43eaa07",
       "bytes": 9950
@@ -57,5 +57,5 @@
     "secret_scan": "pass",
     "time_lint": "pass"
   },
-  "notes": "对象路径不可变；latest 是稳定别名，内容与 v1.8.9 完全一致。校验下载内容用同目录 verify-template.py。"
+  "notes": "对象路径不可变；latest 是稳定别名，内容与 v1.8.10 完全一致。校验下载内容用同目录 verify-template.py。"
 }

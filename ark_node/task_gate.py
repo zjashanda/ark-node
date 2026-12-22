@@ -315,7 +315,7 @@ def task_create_command(args: Any) -> int:
         from . import workspace_sync
         names = [
             item.strip()
-            for item in str(getattr(args, "repos", "") or "ark-node,lstest,burner").split(",")
+            for item in str(getattr(args, "repos", "") or "ark-node,lstest,burner,usb-tree").split(",")
             if item.strip()
         ]
         raw_root = str(getattr(args, "repos_root", "") or "").strip()

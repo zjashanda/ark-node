@@ -57,6 +57,25 @@ class WorkspaceRootTests(unittest.TestCase):
                 self.assertEqual(util.workspace_root(), (home / "from-env").resolve())
                 self.assertEqual(util.workspace_root_source(), "env")
 
+    def test_windows_uses_fixed_d_drive_and_creates_later(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            with mock.patch.dict(os.environ, _env(ARK_NODE_HOME=str(home)), clear=True):
+                with mock.patch.object(util, "is_windows", return_value=True), \
+                     mock.patch.object(util, "windows_d_drive_is_fixed", return_value=True):
+                    self.assertEqual(util.workspace_root(), Path(r"D:\zhsh\workspace").resolve())
+                    self.assertEqual(util.workspace_root_source(), "legacy")
+
+    def test_windows_without_d_drive_uses_userprofile_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            with mock.patch.dict(os.environ, _env(ARK_NODE_HOME=str(home)), clear=True):
+                with mock.patch.object(util, "is_windows", return_value=True), \
+                     mock.patch.object(util, "windows_d_drive_is_fixed", return_value=False), \
+                     mock.patch.object(Path, "home", return_value=home):
+                    self.assertEqual(util.workspace_root(), (home / "workspace").resolve())
+                    self.assertEqual(util.workspace_root_source(), "platform-default")
+
     def test_path_summary_exposes_repos_and_task_roots(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.dict(os.environ, _env(ARK_WORKSPACE_ROOT=tmp), clear=True):

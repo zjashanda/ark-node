@@ -648,7 +648,8 @@ class PublishVerifyTests(unittest.TestCase):
         original = tampered.read_bytes()
         # 同长度改写：字节数不变，只有摘要能发现
         version = load_profile()["template_version"].encode()
-        tampered.write_bytes(original.replace(version, b"9.9.9", 1))
+        same_length = b"9" * len(version)
+        tampered.write_bytes(original.replace(version, same_length, 1))
         proc = subprocess.run(
             [sys.executable, str(self.tmp / "verify-template.py"), "--dir", str(self.tmp)],
             capture_output=True,

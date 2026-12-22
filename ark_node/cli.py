@@ -69,7 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
     task_create.add_argument("--root", default=None, help="任务根目录；缺省 ARK_TASK_ROOT 或 ~/.ark/tasks")
     task_create.add_argument("--force", action="store_true", help="修复已存在任务的注册记录，不删除证据")
     task_create.add_argument("--repos-root", default=None, help="工作区 repos 根目录；缺省 <workspace>/repos")
-    task_create.add_argument("--repos", default="ark-node,lstest,burner")
+    task_create.add_argument("--repos", default="ark-node,lstest,burner,usb-tree")
     task_create.add_argument("--workspace-sync-timeout", type=float, default=180.0)
     task_create.add_argument(
         "--no-workspace-sync",
@@ -213,7 +213,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="optional repository root; platform mode checks repos only when provided, local mode defaults to repos",
     )
-    sync.add_argument("--required-repos", default="ark-node,lstest,burner")
+    sync.add_argument("--required-repos", default="ark-node,lstest,burner,usb-tree")
     sync.add_argument("--skip-repos", action="store_true")
     sync.add_argument("--receipt-dir", default=None)
     sync.add_argument("--backup-dir", default=None)
@@ -263,7 +263,7 @@ def build_parser() -> argparse.ArgumentParser:
     ensure.add_argument("--storage-url", default=None)
     ensure.add_argument("--knowledge-url", default=None)
     ensure.add_argument("--repos-root", default=None)
-    ensure.add_argument("--required-repos", default="ark-node,lstest,burner")
+    ensure.add_argument("--required-repos", default="ark-node,lstest,burner,usb-tree")
     ensure.add_argument("--skip-repos", action="store_true")
     ensure.add_argument(
         "--skip-workspace-sync",
@@ -304,7 +304,7 @@ def build_parser() -> argparse.ArgumentParser:
     ws_sync = workspace_sub.add_parser("sync", help="从 OSS 包恢复/更新工作区仓库")
     ws_sync.add_argument("--workspace-root", default=None, help="工作区根目录；缺省从 endpoints/当前目录推断")
     ws_sync.add_argument("--repos-root", default=None, help="仓库根目录；缺省 <workspace>/repos")
-    ws_sync.add_argument("--repos", default="ark-node,lstest,burner")
+    ws_sync.add_argument("--repos", default="ark-node,lstest,burner,usb-tree")
     ws_sync.add_argument("--repo-base", default=None,
                          help="OSS repos 基址；缺省 noahsark/repos 公共地址")
     ws_sync.add_argument("--timeout", type=float, default=180.0)

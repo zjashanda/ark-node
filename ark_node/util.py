@@ -246,8 +246,25 @@ def home_dir() -> Path:
     return Path(os.environ.get("ARK_NODE_HOME") or (Path.home() / ".config" / "ark")).expanduser()
 
 
+def windows_d_drive_is_fixed() -> bool:
+    """Windows 上 D: 是否为固定盘；目录不存在也算可用，由同步流程创建。"""
+    if not is_windows():
+        return False
+    try:
+        import ctypes
+
+        return int(ctypes.windll.kernel32.GetDriveTypeW("D:\\")) == 3  # DRIVE_FIXED
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
 def workspace_root() -> Path:
-    """节点统一工作区根目录；跨平台可由 ARK_WORKSPACE_ROOT 覆盖。"""
+    """节点统一工作区根目录；跨平台可由 ARK_WORKSPACE_ROOT 覆盖。
+
+    Windows 规则：D: 是固定盘就固定使用 ``D:\zhsh\workspace``，目录不存在时由
+    调用方创建；只有没有 D: 固定盘时才使用 ``%USERPROFILE%\workspace``。D: 存在但
+    不可写时必须在同步/任务入口报错，禁止静默切到 C 盘。
+    """
     raw = os.environ.get("ARK_WORKSPACE_ROOT")
     if raw:
         return Path(raw).expanduser().resolve()
@@ -255,14 +272,13 @@ def workspace_root() -> Path:
     if configured is not None:
         return configured.resolve()
     if is_windows():
-        legacy = Path(r"D:\zhsh\workspace")
-        if legacy.exists():
-            return legacy.resolve()
+        if windows_d_drive_is_fixed():
+            return Path(r"D:\zhsh\workspace").resolve()
         return (Path.home() / "workspace").resolve()
     return (Path.home() / "workspace").resolve()
 
 
-WORKSPACE_CONFIG_SCHEMA = "ark.node-workspace.v1"
+
 
 
 def workspace_config_path() -> Path:
@@ -289,7 +305,7 @@ def workspace_root_source() -> str:
         return "env"
     if configured_workspace_root() is not None:
         return "config"
-    if is_windows() and Path(r"D:\zhsh\workspace").exists():
+    if is_windows() and windows_d_drive_is_fixed():
         return "legacy"
     return "platform-default"
 

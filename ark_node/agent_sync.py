@@ -25,7 +25,7 @@ from . import bootstrap, context as context_mod, identity, util
 
 SCHEMA_RECEIPT = "ark.agent-sync-receipt.v1"
 DEFAULT_INDEX = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json"
-CORE_REPOS = ("ark-node", "lstest", "burner")
+CORE_REPOS = ("ark-node", "lstest", "burner", "usb-tree")
 
 TIER1_RE = re.compile(r"<!--\s*TIER1:BEGIN\s*-->.*?<!--\s*TIER1:END\s*-->", re.DOTALL)
 ARK_RE = re.compile(r"<!--\s*ARK_RULES:BEGIN\s*-->.*?<!--\s*ARK_RULES:END\s*-->", re.DOTALL)
@@ -1185,7 +1185,7 @@ def platform_repo_gate(args: argparse.Namespace, index: dict[str, Any]) -> dict[
     required = tuple(
         item.strip()
         for item in str(
-            getattr(args, "required_repos", "") or "ark-node,lstest,burner"
+            getattr(args, "required_repos", "") or "ark-node,lstest,burner,usb-tree"
         ).split(",")
         if item.strip()
     )
@@ -1597,7 +1597,7 @@ def sync_local(args: argparse.Namespace) -> int:
         raw_root = getattr(args, "repos_root", None) or "repos"
         required = tuple(
             item.strip()
-            for item in str(getattr(args, "required_repos", "") or "ark-node,lstest,burner").split(",")
+            for item in str(getattr(args, "required_repos", "") or "ark-node,lstest,burner,usb-tree").split(",")
             if item.strip()
         )
         gate = repo_gate(index, Path(str(raw_root)).expanduser().resolve(), required)
