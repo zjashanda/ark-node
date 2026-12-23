@@ -419,6 +419,15 @@ python -m lstest.scripts.console_audit --roots D:\zhsh\workspace\repos,D:\zhsh\w
 
 禁止：未验证的正则直接进 profile；把噪声行当标记；只看单轮日志就断定“设备不输出该标记”（须换命令词或换场景再试）。
 
+## 知识优先 preflight（强制）
+
+- 建好正式任务目录后、执行任何设备动作前，运行：
+  `python -m ark_node knowledge preflight --task-dir <任务目录> --project <项目> --device <设备> --firmware <固件> --query "<需求或问题>" --json`
+- 结果必须写入 `task.json.knowledge_snapshot` 和 `receipts/knowledge-preflight.json`。
+- 高风险任务（烧录、OTA、发布验证、正式证据）要求 `service.freshness=fresh`；stale 或不可达返回 `BLOCKED_KB_STALE` / `BLOCKED_KB_UNAVAILABLE`，停止执行。
+- 只读分析可用 `--allow-stale`，但必须记录 warning，不得写成已验证结论。
+- 查询无命中记录 `NO_KNOWLEDGE_HIT`，不得编造“已有方案”。
+- 命中条目必须在 `plan.md` 写 citation；没有 citation 的复用不算知识优先。
 ## 严格照 lstest 框架执行（强制）
 
 - 结果目录：`result/<YYYYmmddHHMM>/` 时间戳运行目录，内含六项 `serial_logs/`、`burn_logs/`、`tool.log`、`cases.csv`、`results.csv`、`task.json`

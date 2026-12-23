@@ -81,8 +81,14 @@ def parse_display(text: str) -> datetime:
 
 def emit(obj: Any) -> None:
     """JSON 输出（保证 UTF-8、中文不转义、稳定缩进）。"""
-    json.dump(obj, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
-    sys.stdout.write("\n")
+    text = json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is not None:
+        buffer.write(text.encode("utf-8"))
+        buffer.flush()
+    else:
+        sys.stdout.write(text)
+        sys.stdout.flush()
 
 
 def info(msg: str) -> None:

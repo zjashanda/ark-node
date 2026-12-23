@@ -170,6 +170,7 @@ def create_task(
         "created_at": _now(),
         "updated_at": _now(),
         "status": "CREATED",
+        "knowledge_preflight_required": True,
         "required_dirs": list(REQUIRED_DIRS),
         "workspace_sync": {"status": "NA-NOT-RECORDED", "ok": None},
     }
@@ -179,7 +180,7 @@ def create_task(
     return {"ok": True, "task_dir": str(task_dir), "task": record}
 
 
-def check_task(task_dir: str | Path, *, require_lstest: bool = True) -> dict[str, Any]:
+def check_task(task_dir: str | Path, *, require_lstest: bool = True, require_knowledge: bool = False) -> dict[str, Any]:
     path = Path(task_dir).expanduser().resolve()
     problems: list[str] = []
     task: dict[str, Any] = {}
@@ -213,6 +214,15 @@ def check_task(task_dir: str | Path, *, require_lstest: bool = True) -> dict[str
         workspace_sync = task.get("workspace_sync")
         if isinstance(workspace_sync, dict) and workspace_sync.get("ok") is False:
             problems.append("workspace_sync 未通过，先运行 ark-node workspace sync --apply")
+        task_status = str(task.get("status") or "").strip().upper()
+        knowledge_required = require_knowledge or task_status in ("RUNNING", "EXECUTING")
+        if task.get("knowledge_preflight_required") and knowledge_required:
+            snapshot = task.get("knowledge_snapshot")
+            snapshot_status = ""
+            if isinstance(snapshot, dict):
+                snapshot_status = str(snapshot.get("status") or "").strip().upper()
+            if snapshot_status not in ("PASS", "NO_KNOWLEDGE_HIT"):
+                problems.append("缺少有效的 knowledge_snapshot：先运行 ark-node knowledge preflight")
     if not (path / "plan.md").is_file():
         problems.append("缺少 plan.md")
     for name in REQUIRED_DIRS:
@@ -281,8 +291,8 @@ def _run_task_guard(task_dir: Path) -> dict[str, Any] | None:
             "code": "TASK_GUARD_BAD_OUTPUT", "message": (process.stderr or "")[-300:]}]}
 
 
-def require_task(task_dir: str | Path, *, require_lstest: bool = True) -> dict[str, Any]:
-    report = check_task(task_dir, require_lstest=require_lstest)
+def require_task(task_dir: str | Path, *, require_lstest: bool = True, require_knowledge: bool = False) -> dict[str, Any]:
+    report = check_task(task_dir, require_lstest=require_lstest, require_knowledge=require_knowledge)
     if not report["ok"]:
         raise TaskGateError("BLOCKED_TASK_UNREGISTERED", "; ".join(report["problems"]), report)
     return report

@@ -51,6 +51,57 @@ log() {
 command -v git >/dev/null 2>&1 || { log "FATAL git-not-installed"; exit 5; }
 command -v python3 >/dev/null 2>&1 || { log "FATAL python3-not-installed"; exit 5; }
 
+SELF_PATH="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/$(basename "$0")"
+TOOLS_MANIFEST_URL="${ARK_TOOLS_MANIFEST:-https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/tools/manifest.json}"
+
+self_update() {
+    [ "${ARK_SKIP_SELF_UPDATE:-0}" = "1" ] && return 0
+    [ "$CHECK_ONLY" -eq 1 ] && return 0
+    [ -f "$SELF_PATH" ] || return 0
+    meta="$(mktemp)"
+    if ! curl -fsS --max-time 20 "$TOOLS_MANIFEST_URL" -o "$meta"; then
+        log "SELF-UPDATE skipped: manifest unavailable"
+        rm -f "$meta"
+        return 0
+    fi
+    want="$(python3 - "$meta" ark-repo-sync.sh <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("")
+    raise SystemExit(0)
+for item in data.get("tools") or []:
+    if item.get("name") == sys.argv[2]:
+        print(item.get("sha256") or "", item.get("url") or "")
+        break
+PY
+)"
+    rm -f "$meta"
+    set -- $want
+    want_sha="${1:-}"
+    want_url="${2:-}"
+    [ -n "$want_sha" ] && [ -n "$want_url" ] || return 0
+    have_sha="$(sha256sum "$SELF_PATH" | awk '{print $1}')"
+    [ "$have_sha" = "$want_sha" ] && return 0
+    tmp="$SELF_PATH.new.$$"
+    if ! curl -fsS --max-time 60 "$want_url" -o "$tmp"; then
+        log "SELF-UPDATE download failed"
+        rm -f "$tmp"
+        return 0
+    fi
+    if [ "$(sha256sum "$tmp" | awk '{print $1}')" != "$want_sha" ]; then
+        log "SELF-UPDATE sha-mismatch skipped"
+        rm -f "$tmp"
+        return 0
+    fi
+    chmod 755 "$tmp" 2>/dev/null || true
+    mv "$tmp" "$SELF_PATH" 2>/dev/null || { log "SELF-UPDATE replace failed"; rm -f "$tmp"; return 0; }
+    log "SELF-UPDATE ${have_sha%????????????} -> ${want_sha%????????????} (applies next run)"
+}
+
+self_update
+
 STATE_FILE="$REPOS_ROOT/last_sync.json"
 TODAY="$(date '+%Y-%m-%d')"
 if [ "$CHECK_ONLY" -eq 0 ] && [ "$FORCE" -eq 0 ]; then

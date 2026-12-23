@@ -587,7 +587,7 @@ def _preflight_execution_evidence(args: argparse.Namespace, files: list[Path]) -
         return None
     task_dir, run_dir = _resolve_evidence_run(args)
     try:
-        task_report = task_gate.require_task(task_dir, require_lstest=True)
+        task_report = task_gate.require_task(task_dir, require_lstest=True, require_knowledge=True)
     except task_gate.TaskGateError as exc:
         raise KnowledgeError(exc.code, exc.detail, "task_gate", exc.as_dict()) from exc
     if not files:
@@ -931,6 +931,9 @@ def _write_receipt_if_requested(args: argparse.Namespace, result: dict[str, Any]
 
 def run(args: argparse.Namespace) -> int:
     try:
+        if getattr(args, "knowledge_command", None) == "preflight":
+            from . import knowledge_preflight
+            return knowledge_preflight.run_cli(args)
         if getattr(args, "knowledge_command", None) != "upload":
             util.emit({"ok": False, "code": "KNOWLEDGE_COMMAND_UNKNOWN"})
             return util.EXIT_USAGE

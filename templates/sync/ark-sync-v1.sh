@@ -1,0 +1,290 @@
+#!/bin/sh
+# Frozen sync engine v1 (Linux).  Declarative plan only; never executes plan text.
+set -eu
+
+ENGINE_VERSION=1
+SCHEMA=ark.sync.receipt.v1
+EXIT_OK=0
+EXIT_PARTIAL=2
+EXIT_BLOCKED=3
+EXIT_INVALID=4
+EXIT_LOCKED=5
+EXIT_DEPENDENCY=6
+
+INSTALL=0
+CHECK=0
+SYNC=0
+RECEIPT=0
+FORCE=0
+OFFLINE=0
+ROOT=""
+POINTER=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --install) INSTALL=1 ;;
+    --check) CHECK=1 ;;
+    --sync) SYNC=1 ;;
+    --receipt) RECEIPT=1 ;;
+    --force) FORCE=1 ;;
+    --offline) OFFLINE=1 ;;
+    --root) shift; ROOT="${1:-}" ;;
+    --pointer) shift; POINTER="${1:-}" ;;
+    -h|--help)
+      echo "usage: $0 [--install] [--check] [--sync] [--receipt] [--force] [--offline] [--root DIR] [--pointer URL]"
+      exit $EXIT_OK ;;
+    *) echo "INVALID: unknown arg $1"; exit $EXIT_INVALID ;;
+  esac
+  shift
+done
+
+WS="${ROOT:-${ARK_WORKSPACE_ROOT:-$HOME/workspace}}"
+NODE="${ARK_NODE_NAME:-$(hostname 2>/dev/null || echo unknown)}"
+NODE=$(printf '%s' "$NODE" | tr 'A-Z' 'a-z')
+[ -n "$NODE" ] || NODE=unknown
+POINTER_URL="${POINTER:-${ARK_SYNC_POINTER:-https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/sync/latest.txt}}"
+SYNC_DIR="$WS/sync"
+# Record separator used below: US (0x1f), never a tab.
+SEP=$(printf '\037')
+RECEIPT_FILE="$WS/sync-receipt.txt"
+
+mkdir -p "$WS" "$SYNC_DIR"
+
+if [ "$RECEIPT" = "1" ]; then
+  [ -f "$RECEIPT_FILE" ] && cat "$RECEIPT_FILE"
+  exit $EXIT_OK
+fi
+
+need() {
+  command -v "$1" >/dev/null 2>&1 || { echo "BLOCKED: missing dependency $1"; exit $EXIT_DEPENDENCY; }
+}
+
+download() {
+  url="$1"; dest="$2"
+  mkdir -p "$(dirname "$dest")"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 -o "$dest" "$url" < /dev/null || return 1
+  else
+    wget -qO "$dest" "$url" < /dev/null || return 1
+  fi
+}
+
+sha256() {
+  # coreutils prefixes the line with a backslash when the path contains one
+  # (e.g. a Windows-style root passed from Git bash); strip it.
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}' | tr -d '\\'
+  else
+    shasum -a 256 "$1" | awk '{print $1}' | tr -d '\\'
+  fi
+}
+
+file_bytes() { wc -c < "$1" | tr -d ' '; }
+
+kv() {
+  awk -v key="$2" -F= '$1==key {sub(/^[^=]*=/,""); sub(/\r$/,""); print; exit}' "$1"
+}
+
+verify_artifact() {
+  path="$1"; want_sha="$2"; want_bytes="$3"
+  [ -f "$path" ] || return 1
+  if [ -n "$want_bytes" ] && [ "$(file_bytes "$path")" != "$want_bytes" ]; then
+    return 1
+  fi
+  if [ -n "$want_sha" ] && [ "$(sha256 "$path")" != "$want_sha" ]; then
+    return 1
+  fi
+  return 0
+}
+
+write_receipt() {
+  status="$1"; plan_sha="$2"; plan_url="$3"; reason="$4"; details="${5:-}"
+  tmp="$RECEIPT_FILE.tmp"
+  {
+    echo "schema=$SCHEMA"
+    echo "engine=ark-sync-v1"
+    echo "engine_version=$ENGINE_VERSION"
+    echo "engine_sha256=$(sha256 "$0")"
+    echo "status=$status"
+    echo "node=$NODE"
+    echo "checked_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "plan_sha256=$plan_sha"
+    echo "plan_url=$plan_url"
+    echo "reason=$reason"
+  } > "$tmp"
+  if [ -n "$details" ] && [ -f "$details" ]; then
+    cat "$details" >> "$tmp"
+  fi
+  mv "$tmp" "$RECEIPT_FILE"
+}
+
+need tar
+need awk
+need tr
+if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+  echo "BLOCKED: missing dependency curl/wget"
+  exit $EXIT_DEPENDENCY
+fi
+if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+  echo "BLOCKED: missing dependency sha256sum/shasum"
+  exit $EXIT_DEPENDENCY
+fi
+
+LOCK="$SYNC_DIR/.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  echo "LOCKED: another sync is running"
+  exit $EXIT_LOCKED
+fi
+trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT INT TERM
+
+if [ "$OFFLINE" = "1" ]; then
+  echo "BLOCKED: offline mode cannot verify a remote plan"
+  exit $EXIT_BLOCKED
+fi
+
+POINTER_FILE="$SYNC_DIR/pointer.txt"
+download "$POINTER_URL" "$POINTER_FILE" || { echo "BLOCKED: pointer download"; exit $EXIT_BLOCKED; }
+[ "$(kv "$POINTER_FILE" schema)" = "ark.sync.pointer.v1" ] || { echo "INVALID: pointer schema"; exit $EXIT_INVALID; }
+PLAN_URL=$(kv "$POINTER_FILE" plan_url)
+PLAN_SHA=$(kv "$POINTER_FILE" plan_sha256)
+PLAN_BYTES=$(kv "$POINTER_FILE" plan_bytes)
+RELEASE=$(kv "$POINTER_FILE" release)
+[ -n "$PLAN_URL" ] && [ -n "$PLAN_SHA" ] || { echo "INVALID: pointer missing plan"; exit $EXIT_INVALID; }
+
+PLAN_FILE="$SYNC_DIR/plan.txt"
+download "$PLAN_URL" "$PLAN_FILE" || { echo "BLOCKED: plan download"; exit $EXIT_BLOCKED; }
+verify_artifact "$PLAN_FILE" "$PLAN_SHA" "$PLAN_BYTES" || { echo "INVALID: plan hash"; exit $EXIT_INVALID; }
+
+MARKER="$SYNC_DIR/.plan_sha256"
+PREV=""
+[ -f "$MARKER" ] && PREV=$(tr -d '\r' < "$MARKER")
+# "missing pulls now": a repo that is absent locally must be restored even when
+# the plan hash has not changed.
+MISSING=0
+awk -v sep="$SEP" 'BEGIN{RS="";FS="\n"} { t=""; d=""; n=""; for (i=1;i<=NF;i++) { if ($i=="[repo]") t="repo"; else if ($i ~ /^dest=/) { sub(/^dest=/,"",$i); d=$i } else if ($i ~ /^nodes=/) { sub(/^nodes=/,"",$i); n=$i } } if (t=="repo" && d!="") printf "%s%s%s\n", d, sep, n }' "$PLAN_FILE" > "$SYNC_DIR/.repo_dests"
+while IFS="$SEP" read -r rel scope; do
+  [ -n "$rel" ] || continue
+  if [ -n "$scope" ]; then
+    SCOPE_LC=$(printf '%s' "$scope" | tr 'A-Z' 'a-z')
+    case ",$SCOPE_LC," in
+      *",$NODE,"*) ;;
+      *) continue ;;
+    esac
+  fi
+  [ -d "$WS/$rel" ] || MISSING=1
+done < "$SYNC_DIR/.repo_dests"
+if [ "$FORCE" != "1" ] && [ "$MISSING" = "0" ] && [ "$PREV" = "$PLAN_SHA" ]; then
+  if [ "$CHECK" = "1" ]; then
+    echo "UP_TO_DATE $RELEASE"
+    exit $EXIT_OK
+  fi
+  if [ "$SYNC" = "1" ]; then
+    write_receipt PASS "$PLAN_SHA" "$PLAN_URL" "up-to-date"
+    echo "PASS up-to-date"
+    exit $EXIT_OK
+  fi
+fi
+
+if [ "$CHECK" = "1" ]; then
+  echo "UPDATE_AVAILABLE $RELEASE"
+  exit $EXIT_PARTIAL
+fi
+if [ "$SYNC" != "1" ] && [ "$INSTALL" != "1" ]; then
+  echo "INVALID: use --install, --check, --sync or --receipt"
+  exit $EXIT_INVALID
+fi
+
+STAGING="$SYNC_DIR/staging"
+LKG="$SYNC_DIR/.lkg"
+mkdir -p "$STAGING" "$LKG"
+ITEMS="$SYNC_DIR/items.txt"
+RESULTS="$SYNC_DIR/.items_result.txt"
+: > "$RESULTS"
+
+# Records are separated by US (0x1f), not a tab: tab is IFS whitespace and would
+# collapse empty fields, silently shifting columns.
+
+awk -v sep="$SEP" 'BEGIN{RS="";FS="\n"} {
+  type=""; name=""; url=""; sha=""; bytes=""; dest=""; nodes=""; required=""; commit=""; mode="";
+  for (i=1;i<=NF;i++) {
+    line=$i;
+    if (line ~ /^\[file\]$/) { type="file"; continue }
+    if (line ~ /^\[repo\]$/) { type="repo"; continue }
+    if (line ~ /^name=/) { sub(/^name=/,"",line); name=line }
+    else if (line ~ /^url=/) { sub(/^url=/,"",line); url=line }
+    else if (line ~ /^sha256=/) { sub(/^sha256=/,"",line); sha=line }
+    else if (line ~ /^bytes=/) { sub(/^bytes=/,"",line); bytes=line }
+    else if (line ~ /^dest=/) { sub(/^dest=/,"",line); dest=line }
+    else if (line ~ /^nodes=/) { sub(/^nodes=/,"",line); nodes=line }
+    else if (line ~ /^required=/) { sub(/^required=/,"",line); required=line }
+    else if (line ~ /^commit=/) { sub(/^commit=/,"",line); commit=line }
+    else if (line ~ /^mode=/) { sub(/^mode=/,"",line); mode=line }
+  }
+  if (type != "") { if (required=="") required="1"; printf "%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n", type,sep,name,sep,url,sep,sha,sep,bytes,sep,dest,sep,nodes,sep,required,sep,commit,sep,mode }
+}' "$PLAN_FILE" > "$ITEMS"
+
+FAILURES=0
+COUNT=0
+while IFS="$SEP" read -r TYPE NAME URL SHA BYTES DEST NODES REQUIRED COMMIT MODE || [ -n "${TYPE:-}" ]; do
+  [ -n "${TYPE:-}" ] || continue
+  if [ -n "$NODES" ]; then
+    NODES_LC=$(printf '%s' "$NODES" | tr 'A-Z' 'a-z')
+    case ",$NODES_LC," in
+      *",$NODE,"*) ;;
+      *) continue ;;
+    esac
+  fi
+  COUNT=$((COUNT + 1))
+  TMP="$STAGING/$NAME.download"
+  if ! download "$URL" "$TMP"; then
+    FAILURES=$((FAILURES + 1))
+    echo "$TYPE $NAME FAIL download" >> "$RESULTS"
+    [ "$REQUIRED" = "1" ] && { write_receipt BLOCKED "$PLAN_SHA" "$PLAN_URL" "download failed: $NAME"; echo "BLOCKED $NAME"; exit $EXIT_BLOCKED; }
+    continue
+  fi
+  DEST_PATH="$WS/$DEST"
+  if ! verify_artifact "$TMP" "$SHA" "$BYTES"; then
+    FAILURES=$((FAILURES + 1))
+    rm -f "$TMP"
+    echo "$TYPE $NAME FAIL hash" >> "$RESULTS"
+    [ "$REQUIRED" = "1" ] && { write_receipt BLOCKED "$PLAN_SHA" "$PLAN_URL" "hash failed: $NAME"; echo "BLOCKED $NAME"; exit $EXIT_BLOCKED; }
+    continue
+  fi
+  mkdir -p "$(dirname "$DEST_PATH")"
+  if [ "$TYPE" = "repo" ]; then
+    STAGE="$STAGING/$NAME.extract"
+    rm -rf "$STAGE"
+    mkdir -p "$STAGE"
+    if ! tar -xf "$TMP" -C "$STAGE" < /dev/null; then
+      FAILURES=$((FAILURES + 1))
+      echo "$TYPE $NAME FAIL tar" >> "$RESULTS"
+      [ "$REQUIRED" = "1" ] && { write_receipt BLOCKED "$PLAN_SHA" "$PLAN_URL" "tar failed: $NAME"; echo "BLOCKED $NAME"; exit $EXIT_BLOCKED; }
+      continue
+    fi
+    if [ -e "$DEST_PATH" ]; then
+      mv "$DEST_PATH" "$LKG/$NAME-$(date +%Y%m%d%H%M%S)"
+    fi
+    mv "$STAGE" "$DEST_PATH"
+    echo "$COMMIT $RELEASE" > "$DEST_PATH/.ark_version"
+  else
+    if [ -f "$DEST_PATH" ]; then
+      cp "$DEST_PATH" "$DEST_PATH.bak"
+    fi
+    mv "$TMP" "$DEST_PATH"
+    if [ -n "$MODE" ]; then
+      chmod "$MODE" "$DEST_PATH" 2>/dev/null || echo "$TYPE $NAME WARN chmod $MODE" >> "$RESULTS"
+    fi
+  fi
+  rm -f "$TMP"
+  echo "$TYPE $NAME PASS $SHA" >> "$RESULTS"
+done < "$ITEMS"
+
+echo "$PLAN_SHA" > "$MARKER"
+if [ "$FAILURES" -eq 0 ]; then
+  write_receipt PASS "$PLAN_SHA" "$PLAN_URL" "items=$COUNT complete" "$RESULTS"
+  echo "PASS $RELEASE"
+  exit $EXIT_OK
+fi
+write_receipt PARTIAL "$PLAN_SHA" "$PLAN_URL" "items=$COUNT failures=$FAILURES" "$RESULTS"
+echo "PARTIAL $RELEASE"
+exit $EXIT_PARTIAL

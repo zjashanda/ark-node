@@ -687,6 +687,9 @@ class LstestGateTests(unittest.TestCase):
     def _make_task(self, root: Path) -> tuple[Path, Path, Path]:
         task = root / "NOAH-1"
         task_gate.create_task("NOAH-1", root=root, issue_id="NOAH-1")
+        record = json.loads((task / "task.json").read_text(encoding="utf-8"))
+        record["knowledge_snapshot"] = {"status": "NO_KNOWLEDGE_HIT", "service": {"freshness": "fresh"}}
+        (task / "task.json").write_text(json.dumps(record), encoding="utf-8")
         run = task / "result" / "202612151200"
         run.mkdir(parents=True)
         (run / "tool.log").write_text("2026-12-15 12:00:00,000 INFO TASK start\n", encoding="utf-8")
