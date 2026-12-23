@@ -8,7 +8,27 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ark_node import task_gate, workspace_sync
+from ark_node import runtime, task_gate, workspace_sync
+
+
+GOOD_EVIDENCE = {
+    "schema": "ark.runtime.evidence.v1",
+    "ok": True,
+    "code": "OK",
+    "interpreter": {"path": "ark-python", "matches_current": True},
+    "runtime": {"runtime_version": "test"},
+    "dependencies": {"ark_node": "OK"},
+    "blockers": [],
+}
+BAD_EVIDENCE = {
+    "schema": "ark.runtime.evidence.v1",
+    "ok": False,
+    "code": "BLOCKED_RUNTIME_ENV",
+    "interpreter": {"path": "C:/Python311/python.exe", "matches_current": False},
+    "runtime": {"runtime_version": "NA-RUNTIME-NOT-READY"},
+    "dependencies": {},
+    "blockers": [{"code": "BLOCKED_RUNTIME_ENV", "detail": "当前解释器不是 current.json 指向的运行时"}],
+}
 
 
 class TaskGateTests(unittest.TestCase):
@@ -96,6 +116,41 @@ class TaskGateTests(unittest.TestCase):
             report = task_gate.check_task(task_dir)
         self.assertFalse(report["ok"])
         self.assertTrue(any("TASK_LOCAL_SERIAL" in item for item in report["problems"]))
+
+    def test_platform_task_records_good_runtime_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(runtime, "evidence", return_value=dict(GOOD_EVIDENCE)):
+                result = task_gate.create_task(
+                    "T-107", root=tmp, issue_id="T-107", context="platform_agent")
+            task_dir = Path(result["task_dir"])
+            record = json.loads((task_dir / "task.json").read_text(encoding="utf-8"))
+            self.assertTrue(record["runtime_env_required"])
+            self.assertTrue(record["runtime_env"]["ok"])
+            report = task_gate.check_task(task_dir)
+        self.assertTrue(report["ok"], report["problems"])
+
+    def test_platform_task_with_system_python_is_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(runtime, "evidence", return_value=dict(BAD_EVIDENCE)):
+                result = task_gate.create_task(
+                    "T-108", root=tmp, issue_id="T-108", context="platform_agent")
+            report = task_gate.check_task(result["task_dir"])
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("BLOCKED_RUNTIME_ENV" in item for item in report["problems"]))
+
+    def test_task_create_command_blocks_bad_runtime_for_platform(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            args = mock.Mock(
+                task_id="T-109", root=tmp, issue_id="T-109", context="platform_agent",
+                title="", execution_framework="lstest", force=False, no_workspace_sync=True,
+            )
+            output = io.StringIO()
+            with mock.patch.object(runtime, "evidence", return_value=dict(BAD_EVIDENCE)), \
+                    contextlib.redirect_stdout(output):
+                code = task_gate.task_create_command(args)
+            payload = json.loads(output.getvalue())
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["code"], "BLOCKED_RUNTIME_ENV")
 
 
 if __name__ == "__main__":

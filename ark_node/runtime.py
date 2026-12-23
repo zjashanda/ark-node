@@ -32,6 +32,7 @@ SCHEMA_LOCK = "ark.runtime.lock.v1"
 SCHEMA_CURRENT = "ark.runtime.current.v1"
 SCHEMA_CHECK = "ark.runtime-check.v1"
 SCHEMA_LAYOUT = "ark.runtime.layout.v1"
+SCHEMA_EVIDENCE = "ark.runtime.evidence.v1"
 MIN_PYTHON = "3.10.0"
 LAYOUT_MARKER = ".ark-runtime-layout.json"
 
@@ -42,6 +43,7 @@ CODE_VERIFY = "RUNTIME_VERIFY_FAILED"
 CODE_ARTIFACT = "RUNTIME_ARTIFACT_SHA_MISMATCH"
 CODE_DEPENDENCY = "RUNTIME_DEPENDENCY_MISSING"
 CODE_CONFIG = "BLOCKED_CONFIG_MISSING"
+CODE_ENV = "BLOCKED_RUNTIME_ENV"
 REQUIRED_IMPORTS = ("ark_node", "lstts_core", "oss2", "serial", "openpyxl", "paramiko")
 
 
@@ -372,6 +374,101 @@ def read_current(root: Optional[Path] = None) -> dict[str, Any] | None:
 def _python_exe_from_current(current: dict[str, Any]) -> Path:
     raw = str(current.get("venv_python") or current.get("python_exe") or "").strip()
     return Path(raw).expanduser()
+
+
+def evidence(root: Optional[Path] = None, *, verify_imports: bool = True) -> dict[str, Any]:
+    """Record which interpreter actually runs the task and whether it is pinned.
+
+    ``current.json`` is the only valid execution environment for platform tasks.
+    This function is deliberately read-only: it never installs, switches or
+    repairs anything.  It returns ``ok=False`` (code ``BLOCKED_RUNTIME_ENV``)
+    when the running interpreter is a system Python or does not match the
+    pointer, so the task gate can refuse to start device work.
+    """
+    run_root = root or runtime_root()
+    current = read_current(run_root) or {}
+    executable = Path(sys.executable).expanduser()
+    try:
+        executable_resolved = executable.resolve()
+    except OSError:
+        executable_resolved = executable
+    current_python_text = str(current.get("venv_python") or current.get("python_exe") or "").strip()
+    current_python = Path(current_python_text).expanduser() if current_python_text else None
+    current_python_resolved = ""
+    matches = False
+    if current_python is not None:
+        try:
+            current_python_resolved = str(current_python.resolve())
+            matches = executable_resolved == current_python.resolve()
+        except OSError:
+            current_python_resolved = str(current_python)
+    venv_text = str(current.get("venv") or "").strip()
+    venv_resolved = ""
+    prefix_matches = False
+    if venv_text:
+        try:
+            venv_resolved = str(Path(venv_text).expanduser().resolve())
+            prefix_matches = Path(sys.prefix).expanduser().resolve() == Path(venv_text).expanduser().resolve()
+        except OSError:
+            venv_resolved = venv_text
+    blockers: list[dict[str, str]] = []
+    if not current:
+        blockers.append({
+            "code": CODE_ENV,
+            "detail": f"current.json 不存在：{_current_path(run_root)}；先运行 ark-node runtime bootstrap",
+        })
+    elif current.get("schema") != SCHEMA_CURRENT:
+        blockers.append({"code": CODE_ENV, "detail": "current.json schema 不正确"})
+    if current and not (matches or prefix_matches):
+        blockers.append({
+            "code": CODE_ENV,
+            "detail": f"当前解释器不是 current.json 指向的运行时：{executable_resolved}",
+        })
+    version_text = platform.python_version()
+    if _version_tuple(version_text) < _version_tuple(MIN_PYTHON):
+        blockers.append({"code": CODE_UPGRADE, "detail": f"Python {version_text} < {MIN_PYTHON}"})
+    dependencies: dict[str, str] = {}
+    if verify_imports:
+        import importlib
+        for name in REQUIRED_IMPORTS:
+            try:
+                importlib.import_module(name)
+                dependencies[name] = "OK"
+            except Exception as error:  # noqa: BLE001 - dependency probe is fail-closed
+                dependencies[name] = f"MISSING:{type(error).__name__}"
+        missing = sorted(name for name, state in dependencies.items() if not state.startswith("OK"))
+        if missing:
+            blockers.append({
+                "code": CODE_DEPENDENCY,
+                "detail": "关键依赖导入失败：" + ", ".join(missing),
+            })
+    return {
+        "schema": SCHEMA_EVIDENCE,
+        "ok": not blockers,
+        "code": blockers[0]["code"] if blockers else "OK",
+        "captured_at": util.now_display(),
+        "interpreter": {
+            "path": str(executable_resolved),
+            "version": version_text,
+            "sys_prefix": str(Path(sys.prefix).expanduser()),
+            "current_python": current_python_resolved or "NA-RUNTIME-NOT-READY",
+            "matches_current": bool(current and (matches or prefix_matches)),
+        },
+        "runtime": {
+            "root": str(run_root),
+            "current_json": str(_current_path(run_root)),
+            "runtime_version": str(current.get("runtime_version") or "NA-RUNTIME-NOT-READY"),
+            "platform": str(current.get("platform") or platform_key()),
+            "arch": str(current.get("arch") or identity.detect_arch()),
+            "source": str(current.get("source") or "NA-RUNTIME-NOT-READY"),
+            "venv": venv_resolved or "NA-RUNTIME-NOT-READY",
+            "lock_sha256": str(current.get("lock_sha256") or "NA-LOCK-SHA256"),
+            "requirements_sha256": str(current.get("requirements_sha256") or "NA-REQUIREMENTS-SHA256"),
+            "installed_at": str(current.get("installed_at") or "NA-INSTALLED-AT"),
+        },
+        "dependencies": dependencies,
+        "blockers": blockers,
+    }
 
 
 def _requirements_path(manifest: dict[str, Any], base: str, override: Optional[str]) -> Path:
@@ -816,9 +913,38 @@ def require(source: Optional[str] = None, root: Optional[Path] = None, requireme
     return result
 
 
+def write_task_evidence(task_dir: Path, result: dict[str, Any]) -> dict[str, Any]:
+    """Merge runtime evidence into an existing task registration."""
+    path = Path(task_dir).expanduser().resolve() / "task.json"
+    if not path.is_file():
+        raise ArkRuntimeError(CODE_ENV, f"任务目录缺少 task.json：{path}", "evidence")
+    payload = util.read_json(path)
+    if not isinstance(payload, dict):
+        raise ArkRuntimeError(CODE_ENV, f"task.json 不是 JSON 对象：{path}", "evidence")
+    context = str(payload.get("context") or "").strip()
+    required = bool(payload.get("runtime_env_required")) or context == "platform_agent"
+    payload["runtime_env"] = result
+    payload["runtime_env_required"] = required
+    payload["updated_at"] = util.now_display()
+    util.atomic_write_json(path, payload, 0o600)
+    return {**result, "task_dir": str(path.parent), "evidence_written": str(path), "required": required}
+
+
 def run(args: argparse.Namespace) -> int:
     try:
         action = getattr(args, "runtime_command", None) or args.command
+        if action == "evidence":
+            result = evidence(
+                None if getattr(args, "runtime_root", None) is None else Path(getattr(args, "runtime_root")).expanduser().resolve(),
+                verify_imports=not bool(getattr(args, "no_imports", False)),
+            )
+            task_dir = getattr(args, "task_dir", None)
+            if task_dir:
+                result = write_task_evidence(Path(task_dir), result)
+            util.emit(result)
+            if bool(getattr(args, "require", False)) and not result.get("ok"):
+                return util.EXIT_FAIL
+            return util.EXIT_OK
         if action == "check":
             result = check(getattr(args, "lock", None), None if getattr(args, "runtime_root", None) is None else runtime_root(getattr(args, "runtime_root", None)), getattr(args, "requirements", None), getattr(args, "skip_pip", False))
         elif action == "bootstrap":

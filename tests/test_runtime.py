@@ -320,6 +320,43 @@ class RuntimeContractTests(unittest.TestCase):
                     runtime.bootstrap(source=str(manifest_path), root=root, offline=True)
             self.assertEqual(caught.exception.code, runtime.CODE_UNAVAILABLE)
 
+    def test_evidence_matches_current_pointer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "current.json").write_text(json.dumps({
+                "schema": runtime.SCHEMA_CURRENT,
+                "runtime_version": "runtime-evidence",
+                "venv_python": sys.executable,
+                "venv": sys.prefix,
+                "source": "portable",
+                "platform": "windows-x86_64",
+            }), encoding="utf-8")
+            result = runtime.evidence(root, verify_imports=False)
+        self.assertTrue(result["ok"], result["blockers"])
+        self.assertTrue(result["interpreter"]["matches_current"])
+        self.assertEqual(result["runtime"]["runtime_version"], "runtime-evidence")
+
+    def test_evidence_blocks_system_python_without_pointer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = runtime.evidence(Path(tmp), verify_imports=False)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], runtime.CODE_ENV)
+        self.assertEqual(result["interpreter"]["current_python"], "NA-RUNTIME-NOT-READY")
+
+    def test_evidence_blocks_other_interpreter(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "current.json").write_text(json.dumps({
+                "schema": runtime.SCHEMA_CURRENT,
+                "runtime_version": "runtime-other",
+                "venv_python": str(root / "missing" / "python.exe"),
+                "venv": str(root / "missing"),
+            }), encoding="utf-8")
+            result = runtime.evidence(root, verify_imports=False)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], runtime.CODE_ENV)
+        self.assertFalse(result["interpreter"]["matches_current"])
+
 
 if __name__ == "__main__":
     unittest.main()

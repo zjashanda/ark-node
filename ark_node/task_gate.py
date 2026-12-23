@@ -174,6 +174,9 @@ def create_task(
         "required_dirs": list(REQUIRED_DIRS),
         "workspace_sync": {"status": "NA-NOT-RECORDED", "ok": None},
     }
+    from . import runtime as _runtime
+    record["runtime_env"] = _runtime.evidence()
+    record["runtime_env_required"] = context_value == "platform_agent"
     _write_json(task_json, record)
     receipt_dir = task_dir / "receipts"
     _write_json(receipt_dir / "task-created.json", {"schema": RECEIPT_SCHEMA, **record})
@@ -214,6 +217,21 @@ def check_task(task_dir: str | Path, *, require_lstest: bool = True, require_kno
         workspace_sync = task.get("workspace_sync")
         if isinstance(workspace_sync, dict) and workspace_sync.get("ok") is False:
             problems.append("workspace_sync 未通过，先运行 ark-node workspace sync --apply")
+        runtime_env = task.get("runtime_env")
+        runtime_required = bool(task.get("runtime_env_required")) or str(task.get("context") or "") == "platform_agent"
+        if not isinstance(runtime_env, dict) or not runtime_env:
+            if runtime_required:
+                problems.append(
+                    "缺少 runtime_env：先运行 ark-node runtime evidence --task-dir <任务目录> --require")
+        elif runtime_required:
+            if runtime_env.get("ok") is False:
+                blockers = runtime_env.get("blockers") or []
+                detail = "; ".join(str(item.get("detail") or item.get("code") or "") for item in blockers[:3])
+                problems.append(f"runtime_env 未通过（BLOCKED_RUNTIME_ENV）：{detail or runtime_env.get('code')}")
+            interpreter = runtime_env.get("interpreter") if isinstance(runtime_env.get("interpreter"), dict) else {}
+            if interpreter.get("matches_current") is False:
+                problems.append(
+                    "当前解释器不是 current.json 指向的运行时；用 ark-python 或平台统一环境执行")
         task_status = str(task.get("status") or "").strip().upper()
         knowledge_required = require_knowledge or task_status in ("RUNNING", "EXECUTING")
         if task.get("knowledge_preflight_required") and knowledge_required:
@@ -346,11 +364,21 @@ def task_create_command(args: Any) -> int:
     task["updated_at"] = _now()
     if sync.get("ok") is False:
         task["status"] = "BLOCKED_WORKSPACE_SYNC"
+    runtime_env = task.get("runtime_env") if isinstance(task.get("runtime_env"), dict) else {}
+    runtime_required = bool(task.get("runtime_env_required"))
+    if runtime_required and runtime_env.get("ok") is False:
+        task["status"] = "BLOCKED_RUNTIME_ENV"
     _write_json(Path(result["task_dir"]) / "task.json", task)
     result["task"] = task
     result["workspace_sync"] = sync
     if sync.get("ok") is False:
         result.update({"ok": False, "code": sync.get("code") or "BLOCKED_WORKSPACE_SYNC"})
+        util.emit(result)
+        return util.EXIT_FAIL
+    if runtime_required and runtime_env.get("ok") is False:
+        blockers = runtime_env.get("blockers") or []
+        detail = "; ".join(str(item.get("detail") or "") for item in blockers[:3])
+        result.update({"ok": False, "code": "BLOCKED_RUNTIME_ENV", "detail": detail})
         util.emit(result)
         return util.EXIT_FAIL
     util.emit(result)
