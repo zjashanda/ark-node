@@ -85,6 +85,25 @@ function Assert-Artifact([string]$Path, [string]$Sha, [string]$Bytes) {
     if ($Sha -and $actualSha -ne $Sha.ToLower()) { throw ("sha256 mismatch " + $actualSha) }
 }
 
+function Remove-ArtifactBeyond([string]$Root, [string]$Pattern, [int]$Keep, [switch]$ByName) {
+    # Bounded retention: a node must never accumulate one full repo copy per
+    # version. Newest N survive; older snapshots are deleted, not reported.
+    # Snapshots are named <repo>-<stamp>-<seq>; sorting by name is stable even
+    # when several syncs land inside the same second (directory mtimes tie).
+    if (-not (Test-Path -LiteralPath $Root)) { return }
+    $entries = @(Get-ChildItem -LiteralPath $Root -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like $Pattern })
+    if ($ByName) {
+        $entries = @($entries | Sort-Object Name -Descending)
+    } else {
+        $entries = @($entries | Sort-Object LastWriteTime -Descending)
+    }
+    if ($entries.Count -le $Keep) { return }
+    $entries | Select-Object -Skip $Keep | ForEach-Object {
+        Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Write-Receipt([string]$Path, [string]$Status, [string]$PlanSha, [string]$PlanUrl, [string]$Node, [string]$Reason) {
     $lines = @(
         "schema=$Schema",
@@ -193,10 +212,13 @@ try {
     $items = Read-Plan $planFile
     $stagingRoot = Join-Path $syncDir "staging"
     $lkgRoot = Join-Path $syncDir ".lkg"
+    $cacheRoot = Join-Path $syncDir ".cache"
     New-Item -ItemType Directory -Force -Path $stagingRoot | Out-Null
     New-Item -ItemType Directory -Force -Path $lkgRoot | Out-Null
+    New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
     $receiptLines = New-Object System.Collections.ArrayList
     $failures = 0
+    $repoNames = New-Object System.Collections.ArrayList
     foreach ($item in $items) {
         $v = $item.values
         $name = $v["name"]
@@ -212,11 +234,25 @@ try {
         $required = $v["required"]
         if (-not $required) { $required = "1" }
         try {
+            $fromCache = $false
+            $cacheFile = Join-Path $cacheRoot ($name + "-" + $sha + ".tar")
             $tmpFile = Join-Path $stagingRoot ($name + ".download")
-            Download-File $url $tmpFile
-            Assert-Artifact $tmpFile $sha $bytes
+            if ($item.type -eq "repo" -and $sha -and (Test-Path -LiteralPath $cacheFile)) {
+                try {
+                    Assert-Artifact $cacheFile $sha $bytes
+                    $tmpFile = $cacheFile
+                    $fromCache = $true
+                } catch {
+                    Remove-Item -LiteralPath $cacheFile -Force -ErrorAction SilentlyContinue
+                }
+            }
+            if (-not $fromCache) {
+                Download-File $url $tmpFile
+                Assert-Artifact $tmpFile $sha $bytes
+            }
             $destPath = Join-Path $workspace $dest
             if ($item.type -eq "repo") {
+                if (-not $repoNames.Contains($name)) { [void]$repoNames.Add($name) }
                 $stage = Join-Path $stagingRoot ($name + ".extract")
                 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
                 New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -224,12 +260,20 @@ try {
                 if ($LASTEXITCODE -ne 0) { throw ("tar exit " + $LASTEXITCODE) }
                 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destPath) | Out-Null
                 if (Test-Path -LiteralPath $destPath) {
-                    $lkg = Join-Path $lkgRoot ($name + "-" + (Get-Date).ToString("yyyyMMddHHmmss"))
+                    $stamp = (Get-Date).ToString("yyyyMMddHHmmss")
+                    $seq = 0
+                    do {
+                        $lkg = Join-Path $lkgRoot ($name + "-" + $stamp + "-" + $seq.ToString("000"))
+                        $seq += 1
+                    } while (Test-Path -LiteralPath $lkg)
                     Move-Item -LiteralPath $destPath -Destination $lkg
                 }
                 Move-Item -LiteralPath $stage -Destination $destPath
                 Set-Content -LiteralPath (Join-Path $destPath ".ark_version") -Value ($v["commit"] + " " + $release) -Encoding UTF8
-                Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue
+                if (-not $fromCache) {
+                    if ($sha) { Copy-Item -LiteralPath $tmpFile -Destination $cacheFile -Force -ErrorAction SilentlyContinue }
+                    Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue
+                }
             } else {
                 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destPath) | Out-Null
                 if (Test-Path -LiteralPath $destPath) {
@@ -248,6 +292,11 @@ try {
             }
         }
     }
+    foreach ($repo in $repoNames) {
+        Remove-ArtifactBeyond $lkgRoot ($repo + "-*") 1 -ByName
+        Remove-ArtifactBeyond $cacheRoot ($repo + "-*") 3
+    }
+    Remove-ArtifactBeyond $stagingRoot "*.extract" 3
     # Write without a BOM: Get-Content -Raw .Trim() would keep U+FEFF and the
     # next --check would always report UPDATE_AVAILABLE.
     [System.IO.File]::WriteAllText($marker, $planSha, (New-Object System.Text.UTF8Encoding($false)))

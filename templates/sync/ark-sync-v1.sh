@@ -196,7 +196,8 @@ fi
 
 STAGING="$SYNC_DIR/staging"
 LKG="$SYNC_DIR/.lkg"
-mkdir -p "$STAGING" "$LKG"
+CACHE="$SYNC_DIR/.cache"
+mkdir -p "$STAGING" "$LKG" "$CACHE"
 ITEMS="$SYNC_DIR/items.txt"
 RESULTS="$SYNC_DIR/.items_result.txt"
 : > "$RESULTS"
@@ -225,6 +226,7 @@ awk -v sep="$SEP" 'BEGIN{RS="";FS="\n"} {
 
 FAILURES=0
 COUNT=0
+REPO_NAMES=""
 while IFS="$SEP" read -r TYPE NAME URL SHA BYTES DEST NODES REQUIRED COMMIT MODE || [ -n "${TYPE:-}" ]; do
   [ -n "${TYPE:-}" ] || continue
   if [ -n "$NODES" ]; then
@@ -235,15 +237,25 @@ while IFS="$SEP" read -r TYPE NAME URL SHA BYTES DEST NODES REQUIRED COMMIT MODE
     esac
   fi
   COUNT=$((COUNT + 1))
+  [ "$TYPE" = "repo" ] && REPO_NAMES="$REPO_NAMES $NAME"
+  FROM_CACHE=0
   TMP="$STAGING/$NAME.download"
-  if ! download "$URL" "$TMP"; then
+  if [ "$TYPE" = "repo" ] && [ -n "$SHA" ] && [ -f "$CACHE/$NAME-$SHA.tar" ]; then
+    if verify_artifact "$CACHE/$NAME-$SHA.tar" "$SHA" "$BYTES" >/dev/null 2>&1; then
+      TMP="$CACHE/$NAME-$SHA.tar"
+      FROM_CACHE=1
+    else
+      rm -f "$CACHE/$NAME-$SHA.tar"
+    fi
+  fi
+  if [ "$FROM_CACHE" -eq 0 ] && ! download "$URL" "$TMP"; then
     FAILURES=$((FAILURES + 1))
     echo "$TYPE $NAME FAIL download" >> "$RESULTS"
     [ "$REQUIRED" = "1" ] && { write_receipt BLOCKED "$PLAN_SHA" "$PLAN_URL" "download failed: $NAME"; echo "BLOCKED $NAME"; exit $EXIT_BLOCKED; }
     continue
   fi
   DEST_PATH="$WS/$DEST"
-  if ! verify_artifact "$TMP" "$SHA" "$BYTES"; then
+  if [ "$FROM_CACHE" -eq 0 ] && ! verify_artifact "$TMP" "$SHA" "$BYTES"; then
     FAILURES=$((FAILURES + 1))
     rm -f "$TMP"
     echo "$TYPE $NAME FAIL hash" >> "$RESULTS"
@@ -262,10 +274,18 @@ while IFS="$SEP" read -r TYPE NAME URL SHA BYTES DEST NODES REQUIRED COMMIT MODE
       continue
     fi
     if [ -e "$DEST_PATH" ]; then
-      mv "$DEST_PATH" "$LKG/$NAME-$(date +%Y%m%d%H%M%S)"
+      STAMP="$(date +%Y%m%d%H%M%S)"
+      SEQ=0
+      while [ -e "$LKG/$NAME-$STAMP-$(printf '%03d' "$SEQ")" ]; do
+        SEQ=$((SEQ + 1))
+      done
+      mv "$DEST_PATH" "$LKG/$NAME-$STAMP-$(printf '%03d' "$SEQ")"
     fi
     mv "$STAGE" "$DEST_PATH"
     echo "$COMMIT $RELEASE" > "$DEST_PATH/.ark_version"
+    if [ "$FROM_CACHE" -eq 0 ] && [ -n "$SHA" ]; then
+      cp "$TMP" "$CACHE/$NAME-$SHA.tar" 2>/dev/null || true
+    fi
   else
     if [ -f "$DEST_PATH" ]; then
       cp "$DEST_PATH" "$DEST_PATH.bak"
@@ -275,9 +295,32 @@ while IFS="$SEP" read -r TYPE NAME URL SHA BYTES DEST NODES REQUIRED COMMIT MODE
       chmod "$MODE" "$DEST_PATH" 2>/dev/null || echo "$TYPE $NAME WARN chmod $MODE" >> "$RESULTS"
     fi
   fi
-  rm -f "$TMP"
+  [ "$FROM_CACHE" -eq 0 ] && rm -f "$TMP"
   echo "$TYPE $NAME PASS $SHA" >> "$RESULTS"
 done < "$ITEMS"
+
+prune_artifacts() {
+  # mode=name: snapshots are <repo>-<stamp>-<seq>, so name order is exact even
+  # when two syncs finish inside the same second. mode=time: content-addressed
+  # cache files, where mtime is the only ordering.
+  root="$1"; pattern="$2"; keep="$3"; mode="${4:-time}"
+  [ -d "$root" ] || return 0
+  if [ "$mode" = "name" ]; then
+    victims="$(ls -1d "$root"/$pattern 2>/dev/null | sort -r | tail -n +$((keep + 1)))"
+  else
+    victims="$(ls -1dt "$root"/$pattern 2>/dev/null | tail -n +$((keep + 1)))"
+  fi
+  [ -n "$victims" ] || return 0
+  printf '%s\n' "$victims" | while read -r victim; do
+    [ -n "$victim" ] && rm -rf "$victim"
+  done
+}
+
+for name in $REPO_NAMES; do
+  prune_artifacts "$LKG" "$name-*" 1 name
+  prune_artifacts "$CACHE" "$name-*" 3
+done
+prune_artifacts "$STAGING" "*.extract" 3
 
 echo "$PLAN_SHA" > "$MARKER"
 if [ "$FAILURES" -eq 0 ]; then
