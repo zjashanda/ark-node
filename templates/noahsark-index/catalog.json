@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.9.34",
+  "version": "2.9.35",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal",
@@ -1743,13 +1743,13 @@
           "kind": "git",
           "title": "lstest · 测试与语音验证",
           "status": "available",
-          "version": "main@2425572bd9e5",
+          "version": "main@9a302dbb628d",
           "roles": [
             "hardware-bench"
           ],
           "requires": [],
           "git": "zjashanda/lstest",
-          "commit": "2425572bd9e5ed0c5b554b5cf69df03df51b0ba0",
+          "commit": "9a302dbb628d029fa06bfc7e0ab1c7419d081793",
           "summary": "唯一测试与语音验证实现；tool.log 为流水账，播报记音频名，开头登记数据/工具目录，机型能力用 profile.capabilities 声明。"
         },
         {
@@ -2569,7 +2569,7 @@
           "kind": "git",
           "title": "需求受理",
           "status": "available",
-          "version": "main@2425572bd9e5",
+          "version": "main@9a302dbb628d",
           "roles": [
             "coordinator",
             "hardware-bench"
@@ -2579,7 +2579,7 @@
           ],
           "git": "zjashanda/lstest",
           "file": "docs/voice-validation/new-project-feature-intake.md",
-          "commit": "2425572bd9e5ed0c5b554b5cf69df03df51b0ba0",
+          "commit": "9a302dbb628d029fa06bfc7e0ab1c7419d081793",
           "summary": "新项目/新特性需求如何转成可验证用例。"
         },
         {
@@ -2587,7 +2587,7 @@
           "kind": "git",
           "title": "受理模板说明",
           "status": "available",
-          "version": "main@2425572bd9e5",
+          "version": "main@9a302dbb628d",
           "roles": [
             "coordinator"
           ],
@@ -2596,7 +2596,7 @@
           ],
           "git": "zjashanda/lstest",
           "file": "docs/voice-validation/intake/README.md",
-          "commit": "2425572bd9e5ed0c5b554b5cf69df03df51b0ba0",
+          "commit": "9a302dbb628d029fa06bfc7e0ab1c7419d081793",
           "summary": "受理模板与字段说明。"
         },
         {
@@ -2604,7 +2604,7 @@
           "kind": "git",
           "title": "验证包索引",
           "status": "available",
-          "version": "main@2425572bd9e5",
+          "version": "main@9a302dbb628d",
           "roles": [
             "hardware-bench"
           ],
@@ -2613,7 +2613,7 @@
           ],
           "git": "zjashanda/lstest",
           "file": "docs/voice-validation/packs",
-          "commit": "2425572bd9e5ed0c5b554b5cf69df03df51b0ba0",
+          "commit": "9a302dbb628d029fa06bfc7e0ab1c7419d081793",
           "summary": "按项目/能力组织的验证包。"
         }
       ]
@@ -2629,7 +2629,7 @@
           "kind": "git",
           "title": "运行与状态",
           "status": "available",
-          "version": "main@2425572bd9e5",
+          "version": "main@9a302dbb628d",
           "roles": [
             "coordinator",
             "hardware-bench"
@@ -2639,7 +2639,7 @@
           ],
           "git": "zjashanda/lstest",
           "file": "README.md",
-          "commit": "2425572bd9e5ed0c5b554b5cf69df03df51b0ba0",
+          "commit": "9a302dbb628d029fa06bfc7e0ab1c7419d081793",
           "summary": "运行命令、日志位置与状态口径。"
         },
         {
@@ -2647,7 +2647,7 @@
           "kind": "git",
           "title": "结果统计",
           "status": "available",
-          "version": "main@2425572bd9e5",
+          "version": "main@9a302dbb628d",
           "roles": [
             "coordinator"
           ],
@@ -2656,7 +2656,7 @@
           ],
           "git": "zjashanda/lstest",
           "file": "scripts/result_stats.py",
-          "commit": "2425572bd9e5ed0c5b554b5cf69df03df51b0ba0",
+          "commit": "9a302dbb628d029fa06bfc7e0ab1c7419d081793",
           "summary": "从结果目录汇总轮次与通过率。"
         }
       ]
