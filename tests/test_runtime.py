@@ -357,6 +357,19 @@ class RuntimeContractTests(unittest.TestCase):
         self.assertEqual(result["code"], runtime.CODE_ENV)
         self.assertFalse(result["interpreter"]["matches_current"])
 
+    def test_lock_path_finds_manifest_beside_runtime_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / "ws"
+            run_root = workspace / "runtime"
+            run_root.mkdir(parents=True)
+            lock = workspace / "runtime.lock.json"
+            lock.write_text("{}", encoding="utf-8")
+            with mock.patch.object(runtime, "runtime_root", return_value=run_root), \
+                    mock.patch.object(runtime.util, "workspace_root", return_value=workspace), \
+                    mock.patch.object(runtime.util, "repo_root", return_value=workspace / "repos" / "ark-node"), \
+                    mock.patch.object(Path, "cwd", return_value=Path(tmp) / "elsewhere"):
+                self.assertEqual(runtime.lock_path(), lock.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

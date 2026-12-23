@@ -241,6 +241,24 @@ def _lock_candidates(value: Optional[str] = None) -> list[Path]:
         candidate = base / "runtime.lock.json"
         if candidate not in roots:
             roots.append(candidate)
+    # The runtime root and workspace root stay valid no matter which directory
+    # the agent happens to start in (platform runs use a per-task workdir).
+    try:
+        run_root = runtime_root()
+        for candidate in (run_root.parent / "runtime.lock.json",
+                          run_root / "runtime.lock.json"):
+            if candidate not in roots:
+                roots.append(candidate)
+    except OSError:
+        pass
+    try:
+        workspace = util.workspace_root()
+        for candidate in (workspace / "runtime.lock.json",
+                          workspace / "runtime" / "runtime.lock.json"):
+            if candidate not in roots:
+                roots.append(candidate)
+    except OSError:
+        pass
     return roots
 
 
