@@ -148,6 +148,7 @@ def sync_one(
     agent_id: str,
     apply: bool,
     migrate_legacy: bool,
+    allow_repair: bool,
     timeout: float,
     retries: int,
 ) -> dict[str, Any]:
@@ -176,6 +177,8 @@ def sync_one(
         command.append("--apply")
     if migrate_legacy:
         command.append("--migrate-legacy-self-sync")
+    if allow_repair:
+        command.append("--allow-repair")
     env = os.environ.copy()
     env["MULTICA_SERVER_URL"] = server_url
     env["PYTHONPATH"] = str(ROOT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
@@ -263,6 +266,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--keep-legacy-self-sync", action="store_true",
                         help="do not remove the old TIER1 ## 自更新 section")
+    parser.add_argument(
+        "--allow-repair",
+        action="store_true",
+        help="allow rewriting ARK_RULES when a republished release keeps its version but changes layer content",
+    )
     parser.add_argument("--report-dir", default=str(ROOT / "reports"))
     args = parser.parse_args(argv)
 
@@ -327,6 +335,7 @@ def main(argv: list[str] | None = None) -> int:
                     agent_id=agent_id,
                     apply=False,
                     migrate_legacy=not args.keep_legacy_self_sync,
+                    allow_repair=args.allow_repair,
                     timeout=args.timeout,
                     retries=args.retries,
                 )
@@ -353,6 +362,7 @@ def main(argv: list[str] | None = None) -> int:
                         agent_id=agent_id,
                         apply=True,
                         migrate_legacy=not args.keep_legacy_self_sync,
+                        allow_repair=args.allow_repair,
                         timeout=args.timeout,
                         retries=args.retries,
                     )
@@ -378,6 +388,7 @@ def main(argv: list[str] | None = None) -> int:
                             agent_id=agent_id,
                             apply=False,
                             migrate_legacy=not args.keep_legacy_self_sync,
+                            allow_repair=args.allow_repair,
                             timeout=args.timeout,
                             retries=args.retries,
                         )
