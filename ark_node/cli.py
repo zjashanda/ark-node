@@ -332,6 +332,9 @@ def build_parser() -> argparse.ArgumentParser:
     ws_sync.add_argument("--timeout", type=float, default=180.0)
     ws_sync.add_argument("--apply", action="store_true", help="真正下载与替换；缺省只检查")
     ws_sync.add_argument("--force", action="store_true", help="本地版本相同也重新校验并修复缺失文件")
+    ws_sync.add_argument("--no-tools", dest="sync_tools", action="store_false", default=True,
+                          help="只同步仓库，不检查/同步共享工具")
+    ws_sync.add_argument("--tools-base", default=None, help="OSS tools 基址；缺省由 repos 基址推导")
     ws_sync.add_argument("--json", action="store_true")
 
     # ---------------------------------------------------------- asset

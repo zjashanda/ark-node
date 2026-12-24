@@ -22,6 +22,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from urllib.parse import urljoin
 import zipfile
 from pathlib import Path
 from typing import Any, Optional
@@ -304,12 +305,18 @@ def _read_json_source(source: str | Path, timeout: float = 30.0) -> tuple[dict[s
 
 
 def load_manifest(source: Optional[str] = None, timeout: float = 30.0) -> tuple[dict[str, Any], str, str]:
-    """加载 runtime.lock.json，返回 (manifest, base, source)。"""
-    path = lock_path(source)
-    manifest, base = _read_json_source(path, timeout=timeout)
+    """加载 runtime.lock.json，返回 (manifest, base, source)。支持 http(s) URL。"""
+    text = str(source or "").strip()
+    if text.startswith(("http://", "https://")):
+        manifest, base = _read_json_source(text, timeout=timeout)
+        source_text = text
+    else:
+        path = lock_path(source)
+        manifest, base = _read_json_source(path, timeout=timeout)
+        source_text = str(path)
     if manifest.get("schema") != SCHEMA_LOCK:
         raise ArkRuntimeError(CODE_VERIFY, f"运行时清单 schema 不是 {SCHEMA_LOCK}", "manifest")
-    return manifest, base, str(path)
+    return manifest, base, source_text
 
 
 def platform_key() -> str:
@@ -498,18 +505,51 @@ def evidence(root: Optional[Path] = None, *, verify_imports: bool = True) -> dic
     }
 
 
-def _requirements_path(manifest: dict[str, Any], base: str, override: Optional[str]) -> Path:
+def _requirements_path(manifest: dict[str, Any], base: str, override: Optional[str],
+                       root: Optional[Path] = None) -> Path:
+    """解析 requirements 文件；远程清单按 lock URL 基址解析并缓存到本地。"""
     if override:
         return Path(override).expanduser().resolve()
     req = manifest.get("requirements") or {}
     raw = str(req.get("path") or "requirements/runtime.lock").strip()
+    if base.startswith(("http://", "https://")):
+        url = urljoin(base, raw)
+        expected_sha = str(req.get("sha256") or "").strip().lower()
+        expected_bytes = req.get("bytes")
+        name = Path(url.split("?", 1)[0]).name or "requirements-runtime.lock"
+        cache = (root or runtime_root()) / "cache"
+        target = cache / f"{expected_sha[:12] or 'unpinned'}-{name}"
+        if target.is_file() and (not expected_sha or _sha256_file(target) == expected_sha):
+            return target
+        cache.mkdir(parents=True, exist_ok=True)
+        return _download(
+            url,
+            target,
+            int(expected_bytes) if expected_bytes else None,
+            expected_sha,
+            timeout=30.0,
+        )
     candidate = Path(raw).expanduser()
     if candidate.is_absolute():
         return candidate
-    base_path = Path(base)
-    if base.startswith(("http://", "https://")):
-        raise ArkRuntimeError(CODE_UNAVAILABLE, "远程清单必须显式提供 --requirements 或使用本地仓库", "manifest")
-    return (base_path / candidate).resolve()
+    return (Path(base) / candidate).resolve()
+
+
+def _venv_home(venv: Optional[str]) -> Optional[Path]:
+    if not venv:
+        return None
+    cfg = Path(str(venv)).expanduser() / "pyvenv.cfg"
+    if not cfg.is_file():
+        return None
+    try:
+        for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip().lower() == "home":
+                raw = value.strip()
+                return Path(raw).expanduser() if raw else None
+    except OSError:
+        return None
+    return None
 
 
 def _runtime_pythonpath() -> str:
@@ -569,7 +609,7 @@ def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements
             blockers.append({"code": CODE_VERIFY, "detail": f"Python 自检失败：{util.redact(text)}"})
         elif _version_tuple(version_text or "") < _version_tuple(MIN_PYTHON):
             blockers.append({"code": CODE_UPGRADE, "detail": f"Python {version_text} < {MIN_PYTHON}"})
-    req = _requirements_path(manifest, base, requirements_override)
+    req = _requirements_path(manifest, base, requirements_override, root)
     expected_req_sha = str((manifest.get("requirements") or {}).get("sha256") or "").strip().lower()
     if not req.is_file():
         blockers.append({"code": CODE_LOCK, "detail": f"依赖锁不存在：{req}"})
@@ -614,6 +654,26 @@ def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements
             "code": CODE_CONFIG,
             "detail": "TTS 配置缺失或不完整：" + ", ".join(tts["problems"]),
         })
+    warnings: list[dict[str, str]] = []
+    home = _venv_home(str(current.get("venv") or ""))
+    if home is not None and python.is_file():
+        try:
+            same_base = home.resolve() == python.parent.resolve()
+        except OSError:
+            same_base = False
+        if not same_base:
+            warnings.append({
+                "code": "RUNTIME_BASE_MISMATCH",
+                "detail": (
+                    f"venv base {home} != current python dir {python.parent}；"
+                    "执行 runtime bootstrap --force 可重建到当前版本"
+                ),
+            })
+    if not (tts["ok"] or tts["required"]):
+        warnings.append({
+            "code": "RUNTIME_TTS_NOT_CONFIGURED",
+            "detail": "TTS 非必需模式下未发现运行时或配置",
+        })
     source = str(current.get("source") or "portable")
     result = {
         "schema": SCHEMA_CHECK,
@@ -632,10 +692,7 @@ def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements
         "dependency_checks": dependency_checks,
         "tts": tts,
         "blockers": blockers,
-        "warnings": ([] if tts["ok"] or tts["required"] else [{
-            "code": "RUNTIME_TTS_NOT_CONFIGURED",
-            "detail": "TTS 非必需模式下未发现运行时或配置",
-        }]),
+        "warnings": warnings,
     }
     return result
 
@@ -814,7 +871,7 @@ def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, require
         raise ArkRuntimeError(CODE_UNAVAILABLE, f"平台 {key} artifact URI/SHA 不完整", "manifest")
     expected_bytes = artifact.get("bytes")
     expected_bytes = int(expected_bytes) if expected_bytes is not None else None
-    req = _requirements_path(manifest, base, requirements)
+    req = _requirements_path(manifest, base, requirements, root)
     req_sha = _sha256_file(req) if req.is_file() else ""
     expected_req_sha = str((manifest.get("requirements") or {}).get("sha256") or "").strip().lower()
     if not req.is_file():

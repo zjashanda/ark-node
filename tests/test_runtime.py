@@ -371,5 +371,75 @@ class RuntimeContractTests(unittest.TestCase):
                 self.assertEqual(runtime.lock_path(), lock.resolve())
 
 
+class RuntimeUrlLockTests(unittest.TestCase):
+    def _serve(self, root: Path):
+        import threading
+        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+        class _Quiet(SimpleHTTPRequestHandler):
+            def log_message(self, *args, **kwargs):
+                return
+
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), lambda *a, **k: _Quiet(*a, directory=str(root), **k)
+        )
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server, f"http://127.0.0.1:{server.server_port}/runtime"
+
+    def test_load_manifest_accepts_http_url(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            serving = Path(tmp) / "serving"
+            (serving / "runtime").mkdir(parents=True)
+            req = b"openpyxl==3.1.5\n"
+            (serving / "runtime" / "requirements-runtime.lock").write_bytes(req)
+            manifest = {
+                "schema": runtime.SCHEMA_LOCK,
+                "runtime_version": "runtime-test",
+                "requirements": {
+                    "path": "requirements-runtime.lock",
+                    "sha256": hashlib.sha256(req).hexdigest(),
+                    "bytes": len(req),
+                },
+                "platforms": {},
+            }
+            (serving / "runtime" / "runtime.lock.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+            server, base = self._serve(serving)
+            try:
+                loaded, resolved_base, source = runtime.load_manifest(f"{base}/runtime.lock.json")
+                self.assertEqual(loaded["runtime_version"], "runtime-test")
+                self.assertTrue(resolved_base.startswith("http://127.0.0.1:"))
+                self.assertEqual(source, f"{base}/runtime.lock.json")
+                local = runtime._requirements_path(
+                    loaded, resolved_base, None, root=Path(tmp) / "rt"
+                )
+                self.assertTrue(local.is_file())
+                self.assertEqual(local.read_bytes(), req)
+            finally:
+                server.shutdown()
+
+    def test_venv_home_parses_pyvenv_cfg(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            venv = Path(tmp) / "venv"
+            venv.mkdir()
+            (venv / "pyvenv.cfg").write_text(
+                "home = C:\\Python310\\python.exe\ninclude-system-site-packages = false\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(runtime._venv_home(str(venv)), Path("C:\\Python310\\python.exe"))
+            self.assertIsNone(runtime._venv_home(str(Path(tmp) / "missing")))
+
+    def test_requirements_path_keeps_local_relative_semantics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "requirements").mkdir()
+            target = base / "requirements" / "runtime.lock"
+            target.write_text("x==1\n", encoding="utf-8")
+            manifest = {"requirements": {"path": "requirements/runtime.lock"}}
+            resolved = runtime._requirements_path(manifest, str(base) + "/", None)
+            self.assertEqual(resolved.resolve(), target.resolve())
+
+
 if __name__ == "__main__":
     unittest.main()

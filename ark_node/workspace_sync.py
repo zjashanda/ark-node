@@ -35,6 +35,8 @@ EXCLUDED_REPOS = ("ark-kb",)
 SYNC_STATE_FILE = "last_sync.json"
 LKG_KEEP = 1
 CACHE_KEEP = 3
+DEFAULT_TOOLS_SUFFIX = "/tools"
+TOOLS_MANIFEST_NAME = "manifest.json"
 
 
 class WorkspaceSyncError(RuntimeError):
@@ -427,6 +429,133 @@ def sync_many(
     return report
 
 
+def _tools_platform_key() -> str:
+    if os.name == "nt":
+        return "win-x64"
+    return "linux-x64"
+
+
+def tools_base_from(repo_base: str, override: str | None = None) -> str:
+    """tools 基址：显式 override > 由 repos 基址推导（.../repos -> .../tools）。"""
+    if override:
+        return override.rstrip("/")
+    base = str(repo_base or DEFAULT_REPO_BASE).rstrip("/")
+    if base.endswith("/repos"):
+        return base[: -len("/repos")] + DEFAULT_TOOLS_SUFFIX
+    return base + DEFAULT_TOOLS_SUFFIX
+
+
+def _platform_entries(tool_entry: dict[str, Any]) -> dict[str, Any] | None:
+    for key in (_tools_platform_key(), "win-x64" if os.name == "nt" else "linux-x64"):
+        entry = tool_entry.get(key)
+        if isinstance(entry, dict):
+            return entry
+    return None
+
+
+def sync_tools(
+    *,
+    workspace_root: Path,
+    tools_base: str,
+    timeout: float = 180.0,
+    apply: bool = False,
+    force: bool = False,
+) -> dict[str, Any]:
+    """按 OSS manifest 同步共享工具到 <workspace>/tools（sha256/bytes 校验）。"""
+    workspace_root = workspace_root.expanduser().resolve()
+    root = (workspace_root / "tools").resolve()
+    manifest_url = f"{tools_base.rstrip('/')}/{TOOLS_MANIFEST_NAME}"
+    report: dict[str, Any] = {
+        "schema": "ark.tools-sync.v1",
+        "tools_root": str(root),
+        "manifest_url": manifest_url,
+        "apply": bool(apply),
+        "ok": False,
+        "tools": {},
+    }
+    try:
+        manifest = _http_json(manifest_url, timeout)
+    except WorkspaceSyncError as exc:
+        report.update({"code": exc.code, "detail": exc.detail})
+        return report
+    object_base = str(manifest.get("oss_object_base") or "").rstrip("/")
+    if not object_base:
+        report.update({"code": "BLOCKED_OSS_METADATA_INCOMPLETE", "detail": "tools manifest 缺少 oss_object_base"})
+        return report
+    tools = manifest.get("tools") if isinstance(manifest.get("tools"), dict) else {}
+    if not tools:
+        report.update({"code": "BLOCKED_OSS_METADATA_INCOMPLETE", "detail": "tools manifest 没有 tools 条目"})
+        return report
+
+    ok = True
+    for name, tool_entry in tools.items():
+        if not isinstance(tool_entry, dict):
+            continue
+        entry = _platform_entries(tool_entry)
+        item: dict[str, Any] = {"name": name, "ok": False, "action": "check"}
+        report["tools"][str(name)] = item
+        if entry is None:
+            item.update({"code": "SKIP_PLATFORM_UNSUPPORTED", "detail": f"manifest 未提供 {_tools_platform_key()}"})
+            continue
+        if str(entry.get("status") or "").upper() == "PENDING":
+            item.update({"code": "SKIP_PENDING", "detail": "manifest 标记 PENDING"})
+            continue
+        rel = str(entry.get("local_path") or "").strip()
+        oss_key = str(entry.get("oss_key") or "").strip()
+        expected_sha = str(entry.get("sha256") or "").strip().lower()
+        expected_bytes = int(entry.get("bytes") or 0)
+        item.update({"version": entry.get("version"), "sha256": expected_sha, "bytes": expected_bytes})
+        if not rel or not oss_key or not expected_sha or expected_bytes <= 0:
+            item.update({"code": "BLOCKED_OSS_METADATA_INCOMPLETE", "detail": "条目缺少 local_path/oss_key/sha256/bytes"})
+            ok = False
+            continue
+        target = (root / rel).expanduser()
+        try:
+            target.resolve().relative_to(root)
+        except ValueError:
+            item.update({"code": "BLOCKED_PATH_ESCAPE", "detail": f"local_path 越界：{rel}"})
+            ok = False
+            continue
+        item["target"] = str(target)
+        if target.is_file() and not force:
+            actual = _sha256_file(target)
+            if actual == expected_sha and target.stat().st_size == expected_bytes:
+                item.update({"ok": True, "action": "up-to-date", "code": "OK"})
+                continue
+        if not apply:
+            item.update({"ok": True, "action": "update-required", "code": "OK"})
+            continue
+        url = f"{object_base}/{oss_key.lstrip('/')}"
+        temp = target.with_name(target.name + ".new")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _download(url, temp, timeout)
+            actual = _sha256_file(temp)
+            size = temp.stat().st_size
+            if actual != expected_sha or size != expected_bytes:
+                temp.unlink(missing_ok=True)
+                item.update({
+                    "code": "BLOCKED_TOOL_SHA256",
+                    "detail": f"sha/bytes 不符：expected={expected_sha}/{expected_bytes} actual={actual}/{size}",
+                })
+                ok = False
+                continue
+            if not os.name == "nt":
+                os.chmod(temp, 0o755)
+            os.replace(temp, target)
+            item.update({"ok": True, "action": "installed", "code": "OK"})
+        except (WorkspaceSyncError, OSError) as exc:
+            if temp.exists():
+                temp.unlink(missing_ok=True)
+            detail = getattr(exc, "detail", str(exc))
+            item.update({"code": getattr(exc, "code", "BLOCKED_TOOL_DOWNLOAD"), "detail": detail})
+            ok = False
+    report["ok"] = ok
+    if ok:
+        report["code"] = "OK"
+    return report
+
+
 def run(args: Any) -> int:
     raw_root = str(getattr(args, "repos_root", "") or "").strip()
     if raw_root:
@@ -445,6 +574,20 @@ def run(args: Any) -> int:
         apply=bool(getattr(args, "apply", False)),
         force=bool(getattr(args, "force", False)),
     )
+    if bool(getattr(args, "sync_tools", True)):
+        workspace_path = Path(
+            getattr(args, "workspace_root", "") or util.workspace_root()
+        ).expanduser().resolve()
+        tools_report = sync_tools(
+            workspace_root=workspace_path,
+            tools_base=tools_base_from(repo_base, getattr(args, "tools_base", None)),
+            timeout=float(getattr(args, "timeout", 180.0)),
+            apply=bool(getattr(args, "apply", False)),
+            force=bool(getattr(args, "force", False)),
+        )
+        report["tools"] = tools_report
+        if bool(getattr(args, "apply", False)) and not tools_report.get("ok"):
+            report["ok"] = False
     if report.get("excluded"):
         util.info("workspace sync 不处理 ark-kb：知识查询只走 8091")
     util.emit(report)
