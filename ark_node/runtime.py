@@ -582,7 +582,7 @@ def _run_python(
 
 
 def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements_override: Optional[str] = None,
-                   skip_pip: bool = False) -> dict[str, Any]:
+                   skip_pip: bool = False, tts_required: Optional[bool] = None) -> dict[str, Any]:
     blockers: list[dict[str, str]] = []
     current = read_current(root)
     if not current:
@@ -649,6 +649,8 @@ def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements
             import_checks = "OK"
             dependency_checks = {name: "OK" for name in _required_imports()}
     tts = _tts_status(current)
+    if tts_required is False and tts.get("required"):
+        tts["required"] = False
     if tts["required"] and not tts["ok"]:
         blockers.append({
             "code": CODE_CONFIG,
@@ -856,6 +858,25 @@ def _install_requirements(python: Path, requirements: Path, offline: bool = Fals
         raise ArkRuntimeError(CODE_LOCK, f"安装运行时依赖失败：{util.redact((out or err).strip())[:1200]}", "dependencies")
 
 
+def persist_manifest(run_root: Path, manifest: dict[str, Any], requirements_file: Optional[Path]) -> Path:
+    """Persist manifest and requirements into the runtime root.
+
+    A node bootstrapped from a remote lock URL must keep working for later
+    ``runtime check`` / ``runtime verify`` calls, which resolve the manifest
+    relative to the runtime root. Without this, a fresh node can bootstrap and
+    then immediately fail every follow-up command with BLOCKED_RUNTIME_UNAVAILABLE.
+    """
+    run_root.mkdir(parents=True, exist_ok=True)
+    local_lock = run_root / "runtime.lock.json"
+    local_lock.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    raw = str((manifest.get("requirements") or {}).get("path") or "requirements/runtime.lock").strip()
+    if requirements_file is not None and requirements_file.is_file() and raw and not Path(raw).is_absolute():
+        dest = run_root / raw
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(requirements_file, dest)
+    return local_lock
+
+
 def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, requirements: Optional[str] = None,
               offline: bool = False, force: bool = False, timeout: float = 120.0,
               skip_install: bool = False) -> dict[str, Any]:
@@ -876,6 +897,7 @@ def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, require
     req = _requirements_path(manifest, base, requirements, root)
     req_sha = _sha256_file(req) if req.is_file() else ""
     expected_req_sha = str((manifest.get("requirements") or {}).get("sha256") or "").strip().lower()
+    persist_manifest(run_root, manifest, req)
     if not req.is_file():
         raise ArkRuntimeError(CODE_LOCK, f"依赖锁不存在：{req}", "manifest")
     if expected_req_sha and req_sha != expected_req_sha:
@@ -885,7 +907,7 @@ def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, require
     python_root = run_root / "python" / python_series / run_version
     current = read_current(run_root)
     if current and not force:
-        check = _check_runtime(run_root, manifest, base, requirements, skip_pip=False)
+        check = _check_runtime(run_root, manifest, base, requirements, skip_pip=False, tts_required=False)
         if check.get("ok") and _layout_complete(python_root, artifact_sha, run_version):
             return {**check, "reused": True, "manifest": source_text, "requirements": str(req)}
     cache = run_root / "cache" / "runtime"
@@ -950,7 +972,7 @@ def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, require
             "history": previous[-10:],
         }
         util.atomic_write_json(_current_path(run_root), record, 0o600)
-        check = _check_runtime(run_root, manifest, base, requirements, skip_pip=skip_install)
+        check = _check_runtime(run_root, manifest, base, requirements, skip_pip=skip_install, tts_required=False)
         return {**check, "reused": False, "manifest": source_text, "requirements": str(req), "current": str(_current_path(run_root))}
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -980,7 +1002,7 @@ def rollback(root: Optional[Path] = None, manifest_source: Optional[str] = None,
     result = {"schema": SCHEMA_CHECK, "ok": True, "code": "OK", "action": "rollback", "current": target}
     if manifest_source:
         manifest, base, _ = load_manifest(manifest_source)
-        result.update(_check_runtime(run_root, manifest, base, requirements))
+    result.update(_check_runtime(run_root, manifest, base, requirements, tts_required=False))
     return result
 
 

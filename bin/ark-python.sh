@@ -24,6 +24,18 @@ json_get() {
 }
 
 if [[ ! -f "$current" ]]; then
+  # runtime bootstrap must be reachable before any runtime exists (chicken-and-egg).
+  if [[ "${1:-}" == "-m" && "${2:-}" == "ark_node" && "${3:-}" == "runtime" && "${4:-}" == "bootstrap" ]]; then
+    PY="${ARK_NODE_PYTHON:-python3}"
+    if command -v "$PY" >/dev/null 2>&1; then
+      repo_parent="$(dirname "$node_root")"
+      export PYTHONPATH="$node_root${PYTHONPATH:+:$PYTHONPATH}"
+      if [[ -d "$repo_parent/lstest" ]]; then export PYTHONPATH="$repo_parent:$PYTHONPATH"; fi
+      exec "$PY" "$@"
+    fi
+    printf '%s\n' '{"ok":false,"code":"BLOCKED_RUNTIME_UNAVAILABLE","detail":"no system python3 for runtime bootstrap; install Python 3.8+ or set ARK_NODE_PYTHON","platform":"linux","source":"NA-RUNTIME-NOT-READY"}'
+    exit 2
+  fi
   printf '%s\n' '{"ok":false,"code":"BLOCKED_RUNTIME_UNAVAILABLE","detail":"current.json 不存在","platform":"linux","source":"NA-RUNTIME-NOT-READY"}'
   exit 2
 fi

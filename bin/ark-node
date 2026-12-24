@@ -6,6 +6,18 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(dirname "$here")"
 
+runtime_root="${ARK_RUNTIME_ROOT:-$HOME/workspace/runtime}"
+# runtime bootstrap must run before any runtime exists (chicken-and-egg).
+if [[ "${1:-}" == "runtime" && "${2:-}" == "bootstrap" && ! -f "$runtime_root/current.json" ]]; then
+  PY="${ARK_NODE_PYTHON:-python3}"
+  if ! command -v "$PY" >/dev/null 2>&1; then
+    echo "ark-node: cannot find $PY to bootstrap the runtime; install Python 3.8+ or set ARK_NODE_PYTHON" >&2
+    exit 2
+  fi
+  export PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
+  exec "$PY" -m ark_node "$@"
+fi
+
 if [[ -x "$here/ark-python.sh" ]]; then
   exec "$here/ark-python.sh" -m ark_node "$@"
 fi

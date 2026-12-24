@@ -492,3 +492,30 @@ class RuntimeUrlLockTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class PersistManifestTests(unittest.TestCase):
+    def test_persist_manifest_writes_lock_and_requirements(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_root = Path(tmp) / "runtime"
+            src = Path(tmp) / "req.lock"
+            src.write_text("pygame==1\n", encoding="utf-8")
+            manifest = {
+                "schema": "ark.runtime.lock.v1",
+                "requirements": {"path": "requirements/runtime.lock", "sha256": "x", "bytes": 10},
+            }
+            written = runtime.persist_manifest(run_root, manifest, src)
+            self.assertEqual(written, run_root / "runtime.lock.json")
+            data = json.loads(written.read_text(encoding="utf-8"))
+            self.assertEqual(data["schema"], "ark.runtime.lock.v1")
+            copied = run_root / "requirements" / "runtime.lock"
+            self.assertTrue(copied.is_file())
+            self.assertEqual(copied.read_text(encoding="utf-8"), "pygame==1\n")
+
+    def test_persist_manifest_skips_absolute_requirements_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_root = Path(tmp) / "runtime"
+            src = Path(tmp) / "req.lock"
+            src.write_text("x==1\n", encoding="utf-8")
+            manifest = {"schema": "ark.runtime.lock.v1", "requirements": {"path": str(src)}}
+            runtime.persist_manifest(run_root, manifest, src)
+            self.assertTrue((run_root / "runtime.lock.json").is_file())
