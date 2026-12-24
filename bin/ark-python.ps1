@@ -59,6 +59,28 @@ function Get-RuntimeRoot {
 
 $runtimeRoot = Get-RuntimeRoot
 $currentPath = Join-Path $runtimeRoot 'current.json'
+$isRuntimeBootstrap = ($Arguments.Count -ge 4 -and $Arguments[0] -eq '-m' -and $Arguments[1] -eq 'ark_node' -and $Arguments[2] -eq 'runtime' -and $Arguments[3] -eq 'bootstrap')
+if (-not (Test-Path -LiteralPath $currentPath -PathType Leaf) -and $isRuntimeBootstrap) {
+    # runtime bootstrap must be reachable before any runtime exists (chicken-and-egg).
+    $nodeRootEarly = Split-Path -Parent $PSScriptRoot
+    $repoParentEarly = Split-Path -Parent $nodeRootEarly
+    $parts = @($nodeRootEarly)
+    if (Test-Path -LiteralPath (Join-Path $repoParentEarly 'lstest') -PathType Container) { $parts += $repoParentEarly }
+    if ($env:PYTHONPATH) { $parts += $env:PYTHONPATH }
+    $env:PYTHONPATH = $parts -join ';'
+    $bootPython = $env:ARK_NODE_PYTHON
+    $usePyLauncher = $false
+    if (-not $bootPython) {
+        if (Get-Command py -ErrorAction SilentlyContinue) { $bootPython = 'py'; $usePyLauncher = $true }
+        elseif (Get-Command python -ErrorAction SilentlyContinue) { $bootPython = 'python' }
+    }
+    if (-not $bootPython) {
+        [pscustomobject]@{ ok = $false; code = 'BLOCKED_RUNTIME_UNAVAILABLE'; detail = 'no system Python for runtime bootstrap; install Python 3.8+ or set ARK_NODE_PYTHON'; platform = 'windows'; source = 'NA-RUNTIME-NOT-READY' } | ConvertTo-Json -Compress
+        exit 2
+    }
+    if ($usePyLauncher -or $bootPython -eq 'py') { & py -3 @Arguments } else { & $bootPython @Arguments }
+    exit $LASTEXITCODE
+}
 if (-not (Test-Path -LiteralPath $currentPath -PathType Leaf)) {
     [pscustomobject]@{ ok = $false; code = 'BLOCKED_RUNTIME_UNAVAILABLE'; detail = "current.json 不存在：$currentPath"; platform = 'windows'; source = 'NA-RUNTIME-NOT-READY' } | ConvertTo-Json -Compress
     exit 2

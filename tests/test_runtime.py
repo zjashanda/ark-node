@@ -519,3 +519,21 @@ class PersistManifestTests(unittest.TestCase):
             manifest = {"schema": "ark.runtime.lock.v1", "requirements": {"path": str(src)}}
             runtime.persist_manifest(run_root, manifest, src)
             self.assertTrue((run_root / "runtime.lock.json").is_file())
+
+class LauncherBootstrapTests(unittest.TestCase):
+    """Fresh nodes must be able to bootstrap through the launchers themselves."""
+
+    def setUp(self) -> None:
+        self.bin_dir = Path(runtime.__file__).resolve().parent.parent / "bin"
+
+    def test_posix_launcher_routes_bootstrap_before_runtime_exists(self) -> None:
+        text = (self.bin_dir / "ark-node").read_text(encoding="utf-8")
+        self.assertIn("runtime bootstrap must run before any runtime exists", text)
+
+    def test_posix_python_launcher_routes_bootstrap(self) -> None:
+        text = (self.bin_dir / "ark-python.sh").read_text(encoding="utf-8")
+        self.assertIn("runtime bootstrap must be reachable before any runtime exists", text)
+
+    def test_windows_python_launcher_routes_bootstrap(self) -> None:
+        text = (self.bin_dir / "ark-python.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("runtime bootstrap must be reachable before any runtime exists", text)
