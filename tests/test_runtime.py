@@ -164,6 +164,55 @@ class RuntimeContractTests(unittest.TestCase):
             self.assertTrue(result["ok"], result)
             self.assertEqual(result["code"], "OK")
 
+    def _run_check_with_venv_base(self, home_dir, current_python_dir):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        requirements = root / "runtime.lock"
+        requirements.write_text("", encoding="ascii")
+        digest = hashlib.sha256(requirements.read_bytes()).hexdigest()
+        home_dir.mkdir(parents=True, exist_ok=True)
+        current_python_dir.mkdir(parents=True, exist_ok=True)
+        venv = root / "venvs" / "noahsark"
+        venv.mkdir(parents=True, exist_ok=True)
+        (venv / "pyvenv.cfg").write_text("home = %s\n" % home_dir, encoding="utf-8")
+        manifest = {
+            "runtime_version": "runtime-current",
+            "requirements": {"path": str(requirements), "sha256": digest},
+        }
+        current = {
+            "schema": runtime.SCHEMA_CURRENT,
+            "runtime_version": "runtime-current",
+            "venv": str(venv),
+            "venv_python": sys.executable,
+            "python_exe": str(current_python_dir / "python.exe"),
+            "requirements_sha256": digest,
+        }
+        (root / "current.json").write_text(json.dumps(current), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"ARK_TTS_REQUIRED": "0"}, clear=False):
+            return runtime._check_runtime(
+                root, manifest, str(root), str(requirements), skip_pip=True,
+            )
+
+    def test_check_warns_when_venv_base_differs_from_current_python(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name) / "python"
+        result = self._run_check_with_venv_base(base / "r2", base / "r3")
+        self.assertTrue(result["ok"], result)
+        warnings = [w for w in result["warnings"] if w["code"] == "RUNTIME_BASE_MISMATCH"]
+        self.assertEqual(len(warnings), 1, result["warnings"])
+        self.assertIn("r3", warnings[0]["detail"])
+
+    def test_check_has_no_base_warning_when_venv_matches_current_python(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name) / "python"
+        result = self._run_check_with_venv_base(base / "r3", base / "r3")
+        self.assertTrue(result["ok"], result)
+        codes = [w["code"] for w in result["warnings"]]
+        self.assertNotIn("RUNTIME_BASE_MISMATCH", codes)
+
     def test_tts_status_accepts_configured_package_and_env_token(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "index_tts.json"

@@ -656,16 +656,18 @@ def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements
         })
     warnings: list[dict[str, str]] = []
     home = _venv_home(str(current.get("venv") or ""))
+    base_python = str(current.get("python_exe") or "")
+    base_dir = Path(base_python).expanduser().parent if base_python else python.parent
     if home is not None and python.is_file():
         try:
-            same_base = home.resolve() == python.parent.resolve()
+            same_base = home.resolve() == base_dir.resolve()
         except OSError:
             same_base = False
         if not same_base:
             warnings.append({
                 "code": "RUNTIME_BASE_MISMATCH",
                 "detail": (
-                    f"venv base {home} != current python dir {python.parent}；"
+                    f"venv base {home} != current python dir {base_dir}；"
                     "执行 runtime bootstrap --force 可重建到当前版本"
                 ),
             })
