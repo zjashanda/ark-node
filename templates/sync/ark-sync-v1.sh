@@ -118,6 +118,40 @@ write_receipt() {
   mv "$tmp" "$RECEIPT_FILE"
 }
 
+# Single source of truth for "when did this node last sync".
+# The legacy engine wrote repos/last_sync.json in two different shapes and then
+# stopped; readers kept trusting the stale file.  v1 now owns it.
+write_last_sync() {
+  plan_sha="$1"; release="$2"; commits_file="$3"
+  ls_file="$WS/repos/last_sync.json"
+  mkdir -p "$(dirname "$ls_file")"
+  tmp="$ls_file.tmp"
+  {
+    printf '{\n'
+    printf '  "schema": "ark.workspace-sync-state.v2",\n'
+    printf '  "node": "%s",\n' "$NODE"
+    printf '  "release": "%s",\n' "$release"
+    printf '  "plan_sha256": "%s",\n' "$plan_sha"
+    printf '  "checked_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf '  "repos": {'
+    if [ -z "$commits_file" ] || [ ! -s "$commits_file" ]; then
+      commits_file="$SYNC_DIR/.repo_commits_scan.txt"
+      : > "$commits_file"
+      for stamp in "$WS"/repos/*/.ark_version; do
+        [ -f "$stamp" ] || continue
+        repo_name=$(basename "$(dirname "$stamp")")
+        repo_commit=$(awk '{print $1; exit}' "$stamp")
+        [ -n "$repo_commit" ] && printf '%s|%s\n' "$repo_name" "$repo_commit" >> "$commits_file"
+      done
+    fi
+    if [ -s "$commits_file" ]; then
+      awk -F'|' 'NR>1{printf ","} {printf "\n    \"%s\": \"%s\"", $1, $2} END{if (NR) printf "\n  "}' "$commits_file"
+    fi
+    printf '}\n}\n'
+  } > "$tmp"
+  mv "$tmp" "$ls_file"
+}
+
 need tar
 need awk
 need tr
@@ -180,6 +214,7 @@ if [ "$FORCE" != "1" ] && [ "$MISSING" = "0" ] && [ "$PREV" = "$PLAN_SHA" ]; the
   fi
   if [ "$SYNC" = "1" ]; then
     write_receipt PASS "$PLAN_SHA" "$PLAN_URL" "up-to-date"
+    write_last_sync "$PLAN_SHA" "$RELEASE" ""
     echo "PASS up-to-date"
     exit $EXIT_OK
   fi
@@ -227,6 +262,8 @@ awk -v sep="$SEP" 'BEGIN{RS="";FS="\n"} {
 FAILURES=0
 COUNT=0
 REPO_NAMES=""
+COMMITS="$SYNC_DIR/.repo_commits.txt"
+: > "$COMMITS"
 while IFS="$SEP" read -r TYPE NAME URL SHA BYTES DEST NODES REQUIRED COMMIT MODE || [ -n "${TYPE:-}" ]; do
   [ -n "${TYPE:-}" ] || continue
   if [ -n "$NODES" ]; then
@@ -238,6 +275,7 @@ while IFS="$SEP" read -r TYPE NAME URL SHA BYTES DEST NODES REQUIRED COMMIT MODE
   fi
   COUNT=$((COUNT + 1))
   [ "$TYPE" = "repo" ] && REPO_NAMES="$REPO_NAMES $NAME"
+  [ "$TYPE" = "repo" ] && [ -n "$COMMIT" ] && printf '%s|%s\n' "$NAME" "$COMMIT" >> "$COMMITS"
   FROM_CACHE=0
   TMP="$STAGING/$NAME.download"
   if [ "$TYPE" = "repo" ] && [ -n "$SHA" ] && [ -f "$CACHE/$NAME-$SHA.tar" ]; then
@@ -325,6 +363,7 @@ prune_artifacts "$STAGING" "*.extract" 3
 echo "$PLAN_SHA" > "$MARKER"
 if [ "$FAILURES" -eq 0 ]; then
   write_receipt PASS "$PLAN_SHA" "$PLAN_URL" "items=$COUNT complete" "$RESULTS"
+  write_last_sync "$PLAN_SHA" "$RELEASE" "$COMMITS"
   echo "PASS $RELEASE"
   exit $EXIT_OK
 fi

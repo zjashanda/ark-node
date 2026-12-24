@@ -121,6 +121,36 @@ function Write-Receipt([string]$Path, [string]$Status, [string]$PlanSha, [string
     Set-Content -LiteralPath $Path -Value $lines -Encoding UTF8
 }
 
+# repos/last_sync.json is the single record of the last successful sync.
+# Legacy engines wrote two incompatible shapes and then stopped updating it;
+# keep exactly one owner (this engine) so readers never see a stale date.
+function Write-LastSync([string]$PlanSha, [string]$Release, [hashtable]$Commits) {
+    $lsFile = Join-Path $workspace "repos/last_sync.json"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $lsFile) | Out-Null
+    $obj = [ordered]@{
+        schema = "ark.workspace-sync-state.v2"
+        node = $node
+        release = $Release
+        plan_sha256 = $PlanSha
+        checked_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        repos = [ordered]@{}
+    }
+    foreach ($k in ($Commits.Keys | Sort-Object)) { $obj.repos[$k] = [string]$Commits[$k] }
+    $json = $obj | ConvertTo-Json -Depth 4
+    [System.IO.File]::WriteAllText($lsFile, $json + "`n", (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Get-PlanCommits($PlanItems) {
+    $map = @{}
+    foreach ($entry in $PlanItems) {
+        if ($entry.type -ne "repo") { continue }
+        $name = $entry.values["name"]
+        $commit = $entry.values["commit"]
+        if ($name -and $commit) { $map[$name] = [string]$commit }
+    }
+    return $map
+}
+
 $workspace = Get-WorkspaceRoot
 $node = Get-NodeName
 $pointerUrl = $Pointer
@@ -196,6 +226,7 @@ try {
         }
         if ($Sync) {
             Write-Receipt $receiptPath "PASS" $planSha $planUrl $node "up-to-date"
+            Write-LastSync $planSha $release (Get-PlanCommits (Read-Plan $planFile))
             Write-Host "PASS up-to-date"
             exit $ExitOk
         }
@@ -217,6 +248,7 @@ try {
     New-Item -ItemType Directory -Force -Path $lkgRoot | Out-Null
     New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
     $receiptLines = New-Object System.Collections.ArrayList
+    $commits = @{}
     $failures = 0
     $repoNames = New-Object System.Collections.ArrayList
     foreach ($item in $items) {
@@ -270,6 +302,7 @@ try {
                 }
                 Move-Item -LiteralPath $stage -Destination $destPath
                 Set-Content -LiteralPath (Join-Path $destPath ".ark_version") -Value ($v["commit"] + " " + $release) -Encoding UTF8
+                if ($v["commit"]) { $commits[$name] = [string]$v["commit"] }
                 if (-not $fromCache) {
                     if ($sha) { Copy-Item -LiteralPath $tmpFile -Destination $cacheFile -Force -ErrorAction SilentlyContinue }
                     Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue
@@ -302,6 +335,7 @@ try {
     [System.IO.File]::WriteAllText($marker, $planSha, (New-Object System.Text.UTF8Encoding($false)))
     $status = if ($failures -eq 0) { "PASS" } else { "PARTIAL" }
     Write-Receipt $receiptPath $status $planSha $planUrl $node ("items=" + $receiptLines.Count)
+    if ($failures -eq 0) { Write-LastSync $planSha $release $commits }
     Add-Content -LiteralPath $receiptPath -Value $receiptLines -Encoding UTF8
     Write-Host ($status + " " + $release)
     if ($failures -eq 0) { exit $ExitOk } else { exit $ExitPartial }
