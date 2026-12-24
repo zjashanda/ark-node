@@ -116,6 +116,8 @@ function Write-Receipt([string]$Path, [string]$Status, [string]$PlanSha, [string
         "plan_sha256=$PlanSha",
         "plan_url=$PlanUrl",
         "reason=$Reason"
+        "runtime=$runtimeVersion"
+        "lock=$runtimeLock"
     )
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
     Set-Content -LiteralPath $Path -Value $lines -Encoding UTF8
@@ -153,6 +155,25 @@ function Get-PlanCommits($PlanItems) {
 
 $workspace = Get-WorkspaceRoot
 $node = Get-NodeName
+
+function Read-JsonRuntimeVersion([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return "unknown" }
+    try {
+        $obj = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+        $value = [string]$obj.runtime_version
+        if ($value) { return $value }
+    } catch { }
+    return "unknown"
+}
+$runtimeVersion = Read-JsonRuntimeVersion (Join-Path $workspace "runtime/current.json")
+$lockRuntimeVersion = Read-JsonRuntimeVersion (Join-Path $workspace "runtime.lock.json")
+if ($runtimeVersion -eq "unknown" -or $lockRuntimeVersion -eq "unknown") {
+    $runtimeLock = "unknown"
+} elseif ($runtimeVersion -eq $lockRuntimeVersion) {
+    $runtimeLock = "match"
+} else {
+    $runtimeLock = "mismatch"
+}
 $pointerUrl = $Pointer
 if (-not $pointerUrl) {
     $pointerUrl = $env:ARK_SYNC_POINTER
@@ -333,11 +354,16 @@ try {
     # Write without a BOM: Get-Content -Raw .Trim() would keep U+FEFF and the
     # next --check would always report UPDATE_AVAILABLE.
     [System.IO.File]::WriteAllText($marker, $planSha, (New-Object System.Text.UTF8Encoding($false)))
-    $status = if ($failures -eq 0) { "PASS" } else { "PARTIAL" }
+    $status = "PASS"
+    if ($failures -gt 0) { $status = "PARTIAL" }
+    elseif ($runtimeLock -eq "mismatch") {
+        $status = "PARTIAL"
+        $receiptLines.Add("runtime-mismatch " + $runtimeVersion + " != " + $lockRuntimeVersion) | Out-Null
+    }
     Write-Receipt $receiptPath $status $planSha $planUrl $node ("items=" + $receiptLines.Count)
     if ($failures -eq 0) { Write-LastSync $planSha $release $commits }
     Add-Content -LiteralPath $receiptPath -Value $receiptLines -Encoding UTF8
-    Write-Host ($status + " " + $release)
+    Write-Host ($status + " " + $release + " runtime=" + $runtimeVersion + " lock=" + $runtimeLock)
     if ($failures -eq 0) { exit $ExitOk } else { exit $ExitPartial }
 } finally {
     Remove-Item -LiteralPath $lockDir -Recurse -Force -ErrorAction SilentlyContinue

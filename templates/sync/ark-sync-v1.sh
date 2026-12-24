@@ -48,6 +48,21 @@ SYNC_DIR="$WS/sync"
 SEP=$(printf '\037')
 RECEIPT_FILE="$WS/sync-receipt.txt"
 
+read_json_version() {
+  [ -f "$1" ] || { echo unknown; return; }
+  value=$(awk -F'"' '/"runtime_version"[[:space:]]*:/ {print $4; exit}' "$1")
+  [ -n "$value" ] && echo "$value" || echo unknown
+}
+RUNTIME_VERSION=$(read_json_version "$WS/runtime/current.json")
+LOCK_RUNTIME=$(read_json_version "$WS/runtime.lock.json")
+if [ "$RUNTIME_VERSION" = "unknown" ] || [ "$LOCK_RUNTIME" = "unknown" ]; then
+  RUNTIME_LOCK=unknown
+elif [ "$RUNTIME_VERSION" = "$LOCK_RUNTIME" ]; then
+  RUNTIME_LOCK=match
+else
+  RUNTIME_LOCK=mismatch
+fi
+
 mkdir -p "$WS" "$SYNC_DIR"
 
 if [ "$RECEIPT" = "1" ]; then
@@ -111,6 +126,8 @@ write_receipt() {
     echo "plan_sha256=$plan_sha"
     echo "plan_url=$plan_url"
     echo "reason=$reason"
+    echo "runtime=$RUNTIME_VERSION"
+    echo "lock=$RUNTIME_LOCK"
   } > "$tmp"
   if [ -n "$details" ] && [ -f "$details" ]; then
     cat "$details" >> "$tmp"
@@ -361,6 +378,12 @@ done
 prune_artifacts "$STAGING" "*.extract" 3
 
 echo "$PLAN_SHA" > "$MARKER"
+if [ "$FAILURES" -eq 0 ] && [ "$RUNTIME_LOCK" = "mismatch" ]; then
+  write_receipt PARTIAL "$PLAN_SHA" "$PLAN_URL" "items=$COUNT complete runtime mismatch" "$RESULTS"
+  write_last_sync "$PLAN_SHA" "$RELEASE" "$COMMITS"
+  echo "PARTIAL $RELEASE runtime=$RUNTIME_VERSION lock=$RUNTIME_LOCK hint=runtime bootstrap"
+  exit $EXIT_PARTIAL
+fi
 if [ "$FAILURES" -eq 0 ]; then
   write_receipt PASS "$PLAN_SHA" "$PLAN_URL" "items=$COUNT complete" "$RESULTS"
   write_last_sync "$PLAN_SHA" "$RELEASE" "$COMMITS"

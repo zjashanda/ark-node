@@ -831,9 +831,51 @@ def _prepare_embeddable(python: Path) -> None:
         pth.write_text("\\n".join(lines) + "\\n", encoding="utf-8")
 
 
+def _restore_current(path: Path, raw: Optional[bytes]) -> None:
+    """Put current.json back the way it was after a failed bootstrap."""
+    try:
+        if raw is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(raw)
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _retire_dir(path: Path) -> Optional[Path]:
+    """Move a directory aside instead of deleting it in place.
+
+    Windows refuses to unlink files that are mapped by a running process, and
+    ``runtime bootstrap --force`` is often started *from* the very venv it is
+    replacing.  Renaming the directory always succeeds; the stale copy is then
+    pruned by the node retention policy.
+    """
+    if not path.exists():
+        return None
+    stale = path.with_name(f"{path.name}.stale-{util.now_stamp()}")
+    try:
+        path.rename(stale)
+        return stale
+    except OSError:
+        pass
+    try:
+        shutil.rmtree(path)
+        return None
+    except OSError as exc:
+        raise ArkRuntimeError(
+            CODE_VERIFY,
+            f"无法替换目录（被占用）：{path}: {exc}",
+            "venv",
+        ) from exc
+
+
 def _create_venv(python: Path, venv: Path, force: bool = False) -> Path:
     if force and venv.exists():
-        shutil.rmtree(venv)
+        _retire_dir(venv)
     if not (venv / ("Scripts" if util.is_windows() else "bin") / ("python.exe" if util.is_windows() else "python")).exists():
         rc, out, err = _run_python(python, ["-m", "venv", str(venv)], timeout=180)
         if rc != 0:
@@ -927,7 +969,7 @@ def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, require
         needs_extract = force or not _layout_complete(python_root, artifact_sha, run_version)
         if needs_extract:
             if python_root.exists():
-                shutil.rmtree(python_root)
+                _retire_dir(python_root)
             temp_dir.mkdir(parents=True, exist_ok=False)
             _extract(archive, temp_dir)
             archive_root = str(entry.get("archive_root") or "").strip()
@@ -936,7 +978,7 @@ def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, require
                 raise ArkRuntimeError(CODE_ARTIFACT, f"运行时包缺少 archive_root：{archive_root}", "extract")
             python_root.parent.mkdir(parents=True, exist_ok=True)
             if python_root.exists():
-                shutil.rmtree(python_root)
+                _retire_dir(python_root)
             os.replace(extracted, python_root)
             _write_layout_marker(python_root, artifact_sha, run_version)
         python = _find_python(python_root, entry)
@@ -971,9 +1013,25 @@ def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, require
             "switched_at": util.now_display(),
             "history": previous[-10:],
         }
-        util.atomic_write_json(_current_path(run_root), record, 0o600)
-        check = _check_runtime(run_root, manifest, base, requirements, skip_pip=skip_install, tts_required=False)
-        return {**check, "reused": False, "manifest": source_text, "requirements": str(req), "current": str(_current_path(run_root))}
+        current_path = _current_path(run_root)
+        previous_raw = current_path.read_bytes() if current_path.is_file() else None
+        util.atomic_write_json(current_path, record, 0o600)
+        try:
+            check = _check_runtime(run_root, manifest, base, requirements, skip_pip=skip_install, tts_required=False)
+        except Exception:
+            _restore_current(current_path, previous_raw)
+            raise
+        if not check.get("ok"):
+            _restore_current(current_path, previous_raw)
+            detail = "; ".join(
+                str(item.get("detail") or "") for item in (check.get("blockers") or [])
+            )[:600]
+            raise ArkRuntimeError(
+                CODE_VERIFY,
+                f"新运行时校验未通过，已恢复上一份 current.json：{detail}",
+                "verify",
+            )
+        return {**check, "reused": False, "manifest": source_text, "requirements": str(req), "current": str(current_path)}
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
