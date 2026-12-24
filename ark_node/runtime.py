@@ -44,7 +44,16 @@ CODE_ARTIFACT = "RUNTIME_ARTIFACT_SHA_MISMATCH"
 CODE_DEPENDENCY = "RUNTIME_DEPENDENCY_MISSING"
 CODE_CONFIG = "BLOCKED_CONFIG_MISSING"
 CODE_ENV = "BLOCKED_RUNTIME_ENV"
-REQUIRED_IMPORTS = ("ark_node", "lstts_core", "oss2", "serial", "openpyxl", "paramiko")
+REQUIRED_IMPORTS = ("ark_node", "lstts_core", "oss2", "serial", "openpyxl", "paramiko", "xlrd")
+REQUIRED_IMPORTS_WINDOWS_ONLY = ("pygame",)
+
+
+def _required_imports() -> tuple[str, ...]:
+    """平台感知的必需导入：pygame 仅 Windows 需要（Linux 播放走 aplay，不需要 pygame）。"""
+    names = list(REQUIRED_IMPORTS)
+    if platform.system() == "Windows":
+        names.extend(REQUIRED_IMPORTS_WINDOWS_ONLY)
+    return tuple(names)
 
 
 class ArkRuntimeError(RuntimeError):
@@ -448,7 +457,7 @@ def evidence(root: Optional[Path] = None, *, verify_imports: bool = True) -> dic
     dependencies: dict[str, str] = {}
     if verify_imports:
         import importlib
-        for name in REQUIRED_IMPORTS:
+        for name in _required_imports():
             try:
                 importlib.import_module(name)
                 dependencies[name] = "OK"
@@ -577,7 +586,7 @@ def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements
     import_checks = "NA-IMPORT-NOT-CHECKED"
     dependency_checks: dict[str, str] = {}
     if python.is_file():
-        import_code = "; ".join(f"import {name}" for name in REQUIRED_IMPORTS)
+        import_code = "; ".join(f"import {name}" for name in _required_imports())
         if (util.repo_root().parent / "lstest").is_dir():
             import_code += "; import lstest.scripts"
         import_env = os.environ.copy()
@@ -591,14 +600,14 @@ def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements
         )
         if rc != 0:
             import_checks = "FAILED"
-            dependency_checks = {name: "UNKNOWN" for name in REQUIRED_IMPORTS}
+            dependency_checks = {name: "UNKNOWN" for name in _required_imports()}
             blockers.append({
                 "code": CODE_DEPENDENCY,
                 "detail": f"运行时依赖导入失败：{util.redact((out or err).strip())[:500]}",
             })
         else:
             import_checks = "OK"
-            dependency_checks = {name: "OK" for name in REQUIRED_IMPORTS}
+            dependency_checks = {name: "OK" for name in _required_imports()}
     tts = _tts_status(current)
     if tts["required"] and not tts["ok"]:
         blockers.append({

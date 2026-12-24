@@ -30,3 +30,11 @@ Thumbs.db
 .idea/
 .vscode/
 .opencode/
+
+# 本地临时与运行产物（2026-12-24 清理：不进入仓库）
+.tmp/
+.tmp_*
+reports/
+runtime/
+*.bak-*
+$*
