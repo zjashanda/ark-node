@@ -61,6 +61,7 @@ L1_MARKER = "L1_ROLE"
 MANIFEST_KEYS = frozenset(("schema", "node", "role", "version", "layers"))
 LAYER_KEYS = frozenset(("uri", "version", "bytes", "sha256"))
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+LAYER_VERSION_LITERAL_RE = re.compile(r"layer_version\s*=\s*v\d+\.\d+\.\d+")
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -189,6 +190,13 @@ def validate_package_body(layer, text):
                     "%s 层正文不得包含标记标签 %s:%s（会导致 bootstrap 重复包裹）"
                     % (layer, name, which),
                 )
+    match = LAYER_VERSION_LITERAL_RE.search(text)
+    if match:
+        raise LayerError(
+            EXIT_FAILED,
+            "%s ????????????? %r?????? manifest ? layer_version"
+            % (layer, match.group(0)),
+        )
     validate_generic_content(layer, text)
 
 
