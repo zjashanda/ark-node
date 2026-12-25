@@ -778,7 +778,7 @@ class OssUploadTests(unittest.TestCase):
         self.addCleanup(setattr, self.mod.urllib.request, "urlopen", original)
         self.mod.oss_put(
             endpoint_host="https://oss-cn-beijing.aliyuncs.com/",
-            bucket="listenai-test-internal",
+            bucket="listenai-test-internal-2",
             key="noahsark/agent-template/v1.0.0/manifest.json",
             data=b"{}\n",
             ak="AKIDFORTEST",
@@ -801,7 +801,7 @@ class OssUploadTests(unittest.TestCase):
         request = self._capture_put("public-read")
         self.assertEqual(
             request.full_url,
-            "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com"
+            "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com"
             "/noahsark/agent-template/v1.0.0/manifest.json",
         )
 
@@ -828,7 +828,7 @@ class OssUploadTests(unittest.TestCase):
                         headers["content-type"],
                         headers["date"],
                         "x-oss-object-acl:public-read",
-                        "/listenai-test-internal/noahsark/agent-template/v1.0.0/manifest.json",
+                        "/listenai-test-internal-2/noahsark/agent-template/v1.0.0/manifest.json",
                     ]
                 ).encode("utf-8"),
                 hashlib.sha1,
@@ -886,7 +886,7 @@ class OssUploadTests(unittest.TestCase):
         env = {"ACCESS_KEY_ID": "AKIDFORTEST", "ACCESS_KEY_SECRET": "SKFORTEST"}
         with mock.patch.dict(os.environ, env, clear=False):
             return self.mod.upload_all(
-                steps, "oss-cn-beijing.aliyuncs.com", "listenai-test-internal", "public-read"
+                steps, "oss-cn-beijing.aliyuncs.com", "listenai-test-internal-2", "public-read"
             )
 
     def test_upload_confirms_anonymous_readback(self) -> None:

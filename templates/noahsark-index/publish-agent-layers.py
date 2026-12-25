@@ -64,7 +64,7 @@ import oss_publish  # noqa: E402  （先把 tools 注入 sys.path 再导入）
 CHECK_SCRIPT = HERE / "build-agent-layers.py"
 DEFAULT_PACKAGE = REPO_ROOT / "build" / "noahsark-agent-layers" / "v1.0.0"
 
-DEFAULT_BUCKET = "listenai-test-internal"
+DEFAULT_BUCKET = "listenai-test-internal-2"
 DEFAULT_ENDPOINT = "https://oss-cn-beijing.aliyuncs.com"
 # 已知存在的公开对象：仅用于确认匿名读通道可用（缺失=403 的桶无法区分缺失与被拒）。
 SENTINEL_KEY = "noahsark/agent-template/latest/manifest.json"

@@ -72,7 +72,7 @@ def valid_index():
             "preserve_markers": ["L1_ROLE"],
             "replace_markers": ["L2_BASE", "L3_SYSTEM"],
             "manifest_uri": (
-                "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/"
+                "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/"
                 "noahsark/agent-layers/generic/v1.0.0/manifest.json"
             ),
         },
@@ -206,7 +206,7 @@ class AgentLayerGateTest(unittest.TestCase):
     def test_non_versioned_manifest_uri_fails(self):
         index = valid_index()
         index["agent_instruction_sync"]["manifest_uri"] = (
-            "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/"
+            "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/"
             "noahsark/agent-layers/manifest.json"
         )
         errors = self.errors_for(index)
@@ -372,7 +372,7 @@ class CliIntegrationTest(unittest.TestCase):
     def test_non_versioned_uri_fails_cli(self):
         def mutate(data):
             data["agent_instruction_sync"]["manifest_uri"] = (
-                "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/"
+                "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/"
                 "noahsark/agent-layers/manifest.json"
             )
 

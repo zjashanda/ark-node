@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
 
 from ark_node.agent_sync import render_description  # noqa: E402
 
-DEFAULT_INDEX = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json"
+DEFAULT_INDEX = "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/index.json"
 DEFAULT_SERVER = "https://lsagents.listenai.com"
 DEFAULT_WORKSPACES = (
     "66f56c0f-69cd-43ef-b7c6-c582889dd600",  # NoahsArk

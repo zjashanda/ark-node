@@ -45,8 +45,8 @@ ROOT = Path(__file__).resolve().parents[1]
 STAGING = ROOT / "reports" / "repo-bundles"
 CATALOG = ROOT / "templates" / "noahsark-index" / "catalog.json"
 OSS_TOOLS = Path(__file__).resolve().parent
-BUCKET = "listenai-test-internal"
-ENDPOINT = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com"
+BUCKET = "listenai-test-internal-2"
+ENDPOINT = "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com"
 PUBLIC = f"{ENDPOINT}/noahsark"
 
 REPOS = {

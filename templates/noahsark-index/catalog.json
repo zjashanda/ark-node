@@ -4,7 +4,7 @@
   "version": "2.9.40",
   "title": "NoahsArk 资源总览",
   "oss": {
-    "bucket": "listenai-test-internal",
+    "bucket": "listenai-test-internal-2",
     "endpoint": "oss-cn-beijing.aliyuncs.com",
     "prefix": "noahsark",
     "visibility": "public-read"
@@ -16,7 +16,7 @@
     "source": "templates/noahsark-index"
   },
   "runtime_lock": {
-    "uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/tools/runtime.lock.json",
+    "uri": "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/tools/runtime.lock.json",
     "bytes": 1658,
     "sha256": "0166369dfc2f0d2b509345fb6ecb0baf0d253b08e66407e00c123e326ab81d53",
     "runtime_version": "runtime-20261217-python3.10.11-r3-tts101-paramiko",
@@ -60,7 +60,7 @@
     "schema": "ark.agent-instruction-sync.v1",
     "status": "available",
     "protocol_version": "v3-contract-1.1",
-    "manifest_uri": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.20/manifest.json",
+    "manifest_uri": "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.21/manifest.json",
     "enforce": true,
     "preserve_markers": [
       "L1_ROLE",
@@ -656,7 +656,7 @@
         "commands": [
           "开工同步体系环境（强制；首次/体系版本升级后/每次任务前）：在节点运行 ark-repo-sync.ps1，从 OSS noahsark/repos/ 拉 ark-node/lstest/burner/usb-tree 的 .bundle 或 tarball，按对应版本 bundles.json 的 sha256 校验；纯 PowerShell，无需 python；使普通节点工作区 repos 与当前 index pin 一致；普通节点不同步 ark-kb；缺失或落后不得开始任务",
           "取工具（节点未装 ark-node 2.9.26+ 时）：从 OSS noahsark/repos/ark-node/ 下载与当前 index 的 git.ark-node pin 一致的 ark-node tarball（ark-node-<commit>.tar.gz），按对应版本 bundles.json 记录的 sha256 校验后解压进入目录",
-          "运行（唯一正确做法）：python -m ark_node agent ensure --workspace-id <ws> --agent-name <名> --role jinyiwei --node <node> --runtime-id <rt> --index-uri https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json --apply --create（已存在则去掉 --create）；节点无 python 时用 OSS 自包含包 self-onboard-win.zip 内的 python 运行",
+          "运行（唯一正确做法）：python -m ark_node agent ensure --workspace-id <ws> --agent-name <名> --role jinyiwei --node <node> --runtime-id <rt> --index-uri https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/index.json --apply --create（已存在则去掉 --create）；节点无 python 时用 OSS 自包含包 self-onboard-win.zip 内的 python 运行",
           "回执/对齐校验：ark.agent-onboarding.v1 status=COMPLETE；markers 全 true、ruleset 与 index 版本一致、layer 版本一致、L2/L3 SHA 回读一致、repo_gate 非 STALE；任一未对齐不得开始任务"
         ],
         "acceptance": [

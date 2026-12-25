@@ -179,7 +179,7 @@ if (-not $pointerUrl) {
     $pointerUrl = $env:ARK_SYNC_POINTER
 }
 if (-not $pointerUrl) {
-    $pointerUrl = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/sync/latest.txt"
+    $pointerUrl = "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/sync/latest.txt"
 }
 
 New-Item -ItemType Directory -Force -Path $workspace | Out-Null

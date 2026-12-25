@@ -24,7 +24,7 @@ from typing import Any, Callable
 from . import bootstrap, context as context_mod, identity, runtime as runtime_mod, session_guard, util
 
 SCHEMA_RECEIPT = "ark.agent-sync-receipt.v1"
-DEFAULT_INDEX = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json"
+DEFAULT_INDEX = "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/index.json"
 CORE_REPOS = ("ark-node", "lstest", "burner", "usb-tree")
 
 TIER1_RE = re.compile(r"<!--\s*TIER1:BEGIN\s*-->.*?<!--\s*TIER1:END\s*-->", re.DOTALL)

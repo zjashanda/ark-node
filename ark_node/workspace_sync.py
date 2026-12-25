@@ -29,7 +29,7 @@ from typing import Any
 from . import util
 
 DEFAULT_REPO_BASE = (
-    "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/repos"
+    "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/repos"
 )
 DEFAULT_REPOS = ("ark-node", "lstest", "burner", "usb-tree")
 EXCLUDED_REPOS = ("ark-kb",)

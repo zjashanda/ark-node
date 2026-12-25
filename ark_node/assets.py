@@ -33,9 +33,9 @@ CONTRACT_VERSION = "2.0.0"
 CLIENT_VERSION = "2.0.0"
 OBJECT_BASE = os.environ.get(
     "ARK_OSS_OBJECT_BASE",
-    "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com",
+    "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com",
 )
-DEFAULT_BUCKET = os.environ.get("ARK_OSS_BUCKET", "listenai-test-internal")
+DEFAULT_BUCKET = os.environ.get("ARK_OSS_BUCKET", "listenai-test-internal-2")
 DEFAULT_ENDPOINT = os.environ.get("ARK_OSS_ENDPOINT", "oss-cn-beijing.aliyuncs.com")
 
 

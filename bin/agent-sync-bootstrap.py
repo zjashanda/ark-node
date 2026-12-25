@@ -27,8 +27,8 @@ import urllib.request
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
-DEFAULT_INDEX = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json"
-DEFAULT_META = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/repos/ark-node/latest.json"
+DEFAULT_INDEX = "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/index.json"
+DEFAULT_META = "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/repos/ark-node/latest.json"
 SCHEMA = "ark.agent-sync-bootstrap.v1"
 
 

@@ -17,8 +17,8 @@
 set -u
 
 WORKSPACE="${ARK_WORKSPACE:-$HOME/workspace}"
-INDEX_URL="${ARK_INDEX_URL:-https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json}"
-REPO_BASE="${ARK_REPO_BASE:-https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/repos}"
+INDEX_URL="${ARK_INDEX_URL:-https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/index.json}"
+REPO_BASE="${ARK_REPO_BASE:-https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/repos}"
 LOG_DIR="$WORKSPACE/logs"
 LOG_FILE="$LOG_DIR/repo-sync.log"
 REPOS_ROOT="$WORKSPACE/repos"
@@ -52,7 +52,7 @@ command -v git >/dev/null 2>&1 || { log "FATAL git-not-installed"; exit 5; }
 command -v python3 >/dev/null 2>&1 || { log "FATAL python3-not-installed"; exit 5; }
 
 SELF_PATH="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/$(basename "$0")"
-TOOLS_MANIFEST_URL="${ARK_TOOLS_MANIFEST:-https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/tools/manifest.json}"
+TOOLS_MANIFEST_URL="${ARK_TOOLS_MANIFEST:-https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/tools/manifest.json}"
 
 self_update() {
     [ "${ARK_SKIP_SELF_UPDATE:-0}" = "1" ] && return 0

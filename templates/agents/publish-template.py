@@ -61,7 +61,7 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent.parent
 DEFAULT_VERSION = "1.8.10"
 DEFAULT_PREFIX = "noahsark/agent-template"
-DEFAULT_BUCKET = "listenai-test-internal"
+DEFAULT_BUCKET = "listenai-test-internal-2"
 DEFAULT_VISIBILITY = "public-read"
 
 # (文件名, 角色)：发布包只含这四件，多一个都不发。

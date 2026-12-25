@@ -9,7 +9,7 @@
 ## 2. 解法：一个永久地址，三份生成物
 
 ```
-https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.md
+https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/index.md
 ```
 
 ```text

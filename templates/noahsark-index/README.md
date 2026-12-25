@@ -3,7 +3,7 @@
 外部工作区接入 NoahsArk 时只需要记住**一个地址**：
 
 ```
-https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.md
+https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/index.md
 ```
 
 这个地址永久不变。升级模板、新增域目录、调整推荐顺序，都只改写这个地址背后的三个对象，不新增入口、不改路径、不删历史。

@@ -14,8 +14,8 @@
 param(
     [string]$Workspace = "",
     [string[]]$Repo = @("ark-node", "lstest", "burner", "usb-tree"),
-    [string]$IndexUrl = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json",
-    [string]$RepoBaseUrl = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/repos",
+    [string]$IndexUrl = "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/index.json",
+    [string]$RepoBaseUrl = "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/repos",
     [switch]$CheckOnly,
     [switch]$AllowClone,
     [switch]$AllowGit,
@@ -62,7 +62,7 @@ function Sync-Self([string]$CurrentPath) {
     # 脚本自升级：与 OSS manifest 的 sha256 比对，不一致则替换自身
     if (-not $CurrentPath -or -not (Test-Path -LiteralPath $CurrentPath)) { return }
     try {
-        $manifestUrl = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/tools/manifest.json"
+        $manifestUrl = "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/tools/manifest.json"
         $manifest = (Invoke-WebRequest -Uri $manifestUrl -UseBasicParsing -TimeoutSec 20).Content | ConvertFrom-Json
         $entry = $manifest.tools | Where-Object { $_.name -eq (Split-Path $CurrentPath -Leaf) } | Select-Object -First 1
         if (-not $entry) { return }

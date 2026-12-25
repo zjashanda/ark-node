@@ -14,7 +14,7 @@
     "tracked": true
   },
   "oss": {
-    "bucket": "listenai-test-internal",
+    "bucket": "listenai-test-internal-2",
     "prefix": "noahsark/agent-template",
     "visibility": "public-read"
   },

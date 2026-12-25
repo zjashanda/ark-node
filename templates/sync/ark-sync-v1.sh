@@ -42,7 +42,7 @@ WS="${ROOT:-${ARK_WORKSPACE_ROOT:-$HOME/workspace}}"
 NODE="${ARK_NODE_NAME:-$(hostname 2>/dev/null || echo unknown)}"
 NODE=$(printf '%s' "$NODE" | tr 'A-Z' 'a-z')
 [ -n "$NODE" ] || NODE=unknown
-POINTER_URL="${POINTER:-${ARK_SYNC_POINTER:-https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/sync/latest.txt}}"
+POINTER_URL="${POINTER:-${ARK_SYNC_POINTER:-https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/sync/latest.txt}}"
 SYNC_DIR="$WS/sync"
 # Record separator used below: US (0x1f), never a tab.
 SEP=$(printf '\037')

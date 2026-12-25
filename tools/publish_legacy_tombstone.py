@@ -20,9 +20,9 @@ if str(ROOT / "tools") not in sys.path:
 
 import oss_publish  # noqa: E402
 
-BUCKET = "listenai-test-internal"
+BUCKET = "listenai-test-internal-2"
 ENDPOINT = "oss-cn-beijing.aliyuncs.com"
-BASE = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark"
+BASE = "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark"
 ROOT_KEY = "noahsark/agent-rules.json"
 
 
