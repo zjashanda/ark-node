@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.9.40",
+  "version": "2.9.41",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal-2",
@@ -17,8 +17,8 @@
   },
   "runtime_lock": {
     "uri": "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/tools/runtime.lock.json",
-    "bytes": 1658,
-    "sha256": "0166369dfc2f0d2b509345fb6ecb0baf0d253b08e66407e00c123e326ab81d53",
+    "bytes": 1662,
+    "sha256": "b84c66879de859473c9dede304707955f0f14859c5818e4e310c5056e10118eb",
     "runtime_version": "runtime-20261217-python3.10.11-r3-tts101-paramiko",
     "requirements_sha256": "c358a3be6bd7c4d77d8d1bfad9437760b3eb9781c0a8405e23aa4a48c85ec445"
   },
@@ -1736,13 +1736,13 @@
           "kind": "git",
           "title": "burner · 烧录工具集",
           "status": "available",
-          "version": "main@8614e8751407",
+          "version": "main@6f968f25fe4b",
           "roles": [
             "hardware-bench"
           ],
           "requires": [],
           "git": "zjashanda/burner",
-          "commit": "8614e8751407bf3549468354c8964e2bc7d89784",
+          "commit": "6f968f25fe4b23a89951fb2a4a28661768cbe4a9",
           "summary": "核心烧录流水线，已吸收 tcl-device-autoburn 与 burn_bundle 两个入口。"
         },
         {
