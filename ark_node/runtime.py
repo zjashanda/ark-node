@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 from urllib.parse import urljoin
 import zipfile
@@ -34,6 +35,9 @@ SCHEMA_CURRENT = "ark.runtime.current.v1"
 SCHEMA_CHECK = "ark.runtime-check.v1"
 SCHEMA_LAYOUT = "ark.runtime.layout.v1"
 SCHEMA_EVIDENCE = "ark.runtime.evidence.v1"
+SCHEMA_INDEX_LOCK = "ark.runtime.index-lock.v1"
+SCHEMA_INDEX_SNAPSHOT = "ark.index-snapshot.v1"
+SCHEMA_CLIENT_FRESHNESS = "ark.client-freshness.v1"
 MIN_PYTHON = "3.10.0"
 LAYOUT_MARKER = ".ark-runtime-layout.json"
 
@@ -45,6 +49,7 @@ CODE_ARTIFACT = "RUNTIME_ARTIFACT_SHA_MISMATCH"
 CODE_DEPENDENCY = "RUNTIME_DEPENDENCY_MISSING"
 CODE_CONFIG = "BLOCKED_CONFIG_MISSING"
 CODE_ENV = "BLOCKED_RUNTIME_ENV"
+CODE_CLIENT_STALE = "BLOCKED_CLIENT_STALE"
 REQUIRED_IMPORTS = ("ark_node", "lstts_core", "oss2", "serial", "openpyxl", "paramiko", "xlrd")
 REQUIRED_IMPORTS_WINDOWS_ONLY = ("pygame",)
 
@@ -279,7 +284,7 @@ def lock_path(value: Optional[str] = None) -> Path:
     return _lock_candidates(None)[0].resolve()
 
 
-def _read_json_source(source: str | Path, timeout: float = 30.0) -> tuple[dict[str, Any], str]:
+def _read_json_source(source: str | Path, timeout: float = 30.0) -> tuple[dict[str, Any], str, str]:
     text = str(source)
     if text.startswith(("http://", "https://")):
         try:
@@ -301,22 +306,192 @@ def _read_json_source(source: str | Path, timeout: float = 30.0) -> tuple[dict[s
         raise ArkRuntimeError(CODE_VERIFY, f"运行时清单不是有效 JSON：{source}: {exc}", "manifest") from exc
     if not isinstance(payload, dict):
         raise ArkRuntimeError(CODE_VERIFY, "运行时清单必须是 JSON 对象", "manifest")
-    return payload, base
+    return payload, base, hashlib.sha256(data).hexdigest()
 
 
-def load_manifest(source: Optional[str] = None, timeout: float = 30.0) -> tuple[dict[str, Any], str, str]:
-    """加载 runtime.lock.json，返回 (manifest, base, source)。支持 http(s) URL。"""
+def load_manifest(source: Optional[str] = None, timeout: float = 30.0) -> tuple[dict[str, Any], str, str, str]:
+    """加载 runtime.lock.json，返回 (manifest, base, source, lock_sha256)。支持 http(s) URL。"""
     text = str(source or "").strip()
     if text.startswith(("http://", "https://")):
-        manifest, base = _read_json_source(text, timeout=timeout)
+        manifest, base, lock_sha = _read_json_source(text, timeout=timeout)
         source_text = text
     else:
         path = lock_path(source)
-        manifest, base = _read_json_source(path, timeout=timeout)
+        manifest, base, lock_sha = _read_json_source(path, timeout=timeout)
         source_text = str(path)
     if manifest.get("schema") != SCHEMA_LOCK:
         raise ArkRuntimeError(CODE_VERIFY, f"运行时清单 schema 不是 {SCHEMA_LOCK}", "manifest")
-    return manifest, base, source_text
+    return manifest, base, source_text, lock_sha
+
+
+def index_lock_report(index: Optional[dict[str, Any]], current: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Compare the local runtime pointer with index.runtime_lock.
+
+    The index segment is optional for legacy indexes: absence is reported as
+    legacy rather than a blocker, so old releases remain readable. When the
+    segment exists, a mismatch is fail-closed with BLOCKED_CLIENT_STALE.
+    """
+    if not isinstance(index, dict):
+        return {
+            "schema": SCHEMA_INDEX_LOCK, "ok": True, "code": "LEGACY_INDEX_NO_RUNTIME_LOCK",
+            "legacy": True, "problems": [], "blockers": [],
+        }
+    lock = index.get("runtime_lock")
+    if not isinstance(lock, dict) or not lock:
+        return {
+            "schema": SCHEMA_INDEX_LOCK, "ok": True, "code": "LEGACY_INDEX_NO_RUNTIME_LOCK",
+            "legacy": True, "problems": [], "blockers": [],
+        }
+    current = current if current is not None else read_current()
+    problems: list[str] = []
+    if not current:
+        problems.append("current.json 不存在，不能证明客户端与 index runtime_lock 一致")
+    else:
+        expected_version = str(lock.get("runtime_version") or "").strip()
+        expected_lock_sha = str(lock.get("sha256") or lock.get("lock_sha256") or "").strip().lower()
+        expected_req_sha = str(lock.get("requirements_sha256") or "").strip().lower()
+        if expected_version and current.get("runtime_version") != expected_version:
+            problems.append(
+                f"runtime_version current={current.get('runtime_version')} index={expected_version}"
+            )
+        if expected_lock_sha and str(current.get("lock_sha256") or "").lower() != expected_lock_sha:
+            problems.append(
+                f"lock_sha256 current={current.get('lock_sha256')} index={expected_lock_sha}"
+            )
+        if expected_req_sha and str(current.get("requirements_sha256") or "").lower() != expected_req_sha:
+            problems.append(
+                f"requirements_sha256 current={current.get('requirements_sha256')} index={expected_req_sha}"
+            )
+    blockers = [{"code": CODE_CLIENT_STALE, "detail": item} for item in problems]
+    return {
+        "schema": SCHEMA_INDEX_LOCK,
+        "ok": not problems,
+        "code": "OK" if not problems else CODE_CLIENT_STALE,
+        "legacy": False,
+        "index": {
+            "runtime_version": lock.get("runtime_version"),
+            "sha256": lock.get("sha256"),
+            "lock_sha256": lock.get("lock_sha256"),
+            "requirements_sha256": lock.get("requirements_sha256"),
+        },
+        "current": {
+            "runtime_version": (current or {}).get("runtime_version"),
+            "lock_sha256": (current or {}).get("lock_sha256"),
+            "requirements_sha256": (current or {}).get("requirements_sha256"),
+        },
+        "problems": problems,
+        "blockers": blockers,
+    }
+
+
+def state_root() -> Path:
+    """Return the per-user ark state directory used for runner/index/session pointers."""
+    return _home() / ".ark"
+
+
+def index_snapshot_path() -> Path:
+    return state_root() / "index-snapshot.json"
+
+
+def load_index_source(source: str | Path, timeout: float = 30.0) -> tuple[dict[str, Any], str, str]:
+    """Read an index.json plus its resolved source and raw sha256.
+
+    Unlike :func:`load_manifest` this does not require ``ark.runtime.lock.v1``;
+    index snapshots only need the runtime_lock and instruction-sync subsets.
+    """
+    payload, base, digest = _read_json_source(source, timeout=timeout)
+    return payload, base, digest
+
+
+def write_index_snapshot(index: dict[str, Any], source: str = "", index_sha256: str = "") -> Path:
+    """Persist the freshness-relevant subset of an index atomically."""
+    sync = index.get("agent_instruction_sync")
+    if not isinstance(sync, dict):
+        sync = {}
+    subset = {
+        "version": index.get("version"),
+        "git": index.get("git") if isinstance(index.get("git"), dict) else {},
+        "generated_at": index.get("generated_at"),
+        "runtime_lock": index.get("runtime_lock") if isinstance(index.get("runtime_lock"), dict) else None,
+        "agent_instruction_sync": {
+            "requires_new_session_after_update": sync.get("requires_new_session_after_update"),
+            "status": sync.get("status"),
+        },
+    }
+    payload = {
+        "schema": SCHEMA_INDEX_SNAPSHOT,
+        "index": subset,
+        "source": str(source or ""),
+        "index_sha256": str(index_sha256 or ""),
+        "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
+    path = index_snapshot_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(f".tmp-{os.getpid()}-{int(time.time() * 1000)}")
+    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temp, path)
+    return path
+
+
+def read_index_snapshot() -> dict[str, Any] | None:
+    path = index_snapshot_path()
+    if not path.is_file():
+        return None
+    try:
+        payload = util.read_json(path)
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def client_freshness(index: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Compare the local runtime pointer with the newest known index snapshot.
+
+    ``index`` overrides the cached snapshot.  No network access happens here:
+    callers that just fetched an index should pass it explicitly.
+    """
+    snapshot = None
+    if index is None:
+        snapshot = read_index_snapshot()
+        candidate = (snapshot or {}).get("index")
+        index = candidate if isinstance(candidate, dict) and candidate else None
+    if not index:
+        return {
+            "schema": SCHEMA_CLIENT_FRESHNESS,
+            "ok": True,
+            "status": "UNKNOWN",
+            "code": "NA-INDEX-SNAPSHOT",
+            "legacy": True,
+            "index_version": None,
+            "index_git_commit": None,
+            "saved_at": (snapshot or {}).get("saved_at"),
+            "runtime_lock": index_lock_report(None),
+            "problems": [],
+            "blockers": [],
+        }
+    lock = index_lock_report(index)
+    if lock.get("legacy"):
+        status = "LEGACY"
+    elif lock.get("ok"):
+        status = "FRESH"
+    else:
+        status = "STALE"
+    saved_at = None
+    if snapshot is not None:
+        saved_at = snapshot.get("saved_at")
+    return {
+        "schema": SCHEMA_CLIENT_FRESHNESS,
+        "ok": bool(lock.get("ok", True)),
+        "status": status,
+        "code": lock.get("code"),
+        "legacy": bool(lock.get("legacy")),
+        "index_version": index.get("version"),
+        "index_git_commit": (index.get("git") or {}).get("commit") if isinstance(index.get("git"), dict) else None,
+        "saved_at": saved_at,
+        "runtime_lock": lock,
+        "problems": list(lock.get("problems") or []),
+        "blockers": list(lock.get("blockers") or []),
+    }
 
 
 def platform_key() -> str:
@@ -922,7 +1097,7 @@ def persist_manifest(run_root: Path, manifest: dict[str, Any], requirements_file
 def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, requirements: Optional[str] = None,
               offline: bool = False, force: bool = False, timeout: float = 120.0,
               skip_install: bool = False) -> dict[str, Any]:
-    manifest, base, source_text = load_manifest(source, timeout=timeout)
+    manifest, base, source_text, lock_sha = load_manifest(source, timeout=timeout)
     run_root = root or runtime_root()
     run_root.mkdir(parents=True, exist_ok=True)
     key, entry = select_platform(manifest)
@@ -990,7 +1165,6 @@ def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, require
                 venv_python, req, offline=offline,
                 find_links=python_root / "wheelhouse",
             )
-        lock_sha = _sha256_file(Path(source_text)) if not str(source_text).startswith(("http://", "https://")) else artifact_sha
         previous = []
         if current and current.get("runtime_version") != run_version:
             previous = list(current.get("history") or [])
@@ -1059,15 +1233,23 @@ def rollback(root: Optional[Path] = None, manifest_source: Optional[str] = None,
     util.atomic_write_json(_current_path(run_root), target, 0o600)
     result = {"schema": SCHEMA_CHECK, "ok": True, "code": "OK", "action": "rollback", "current": target}
     if manifest_source:
-        manifest, base, _ = load_manifest(manifest_source)
+        manifest, base, _, _ = load_manifest(manifest_source)
     result.update(_check_runtime(run_root, manifest, base, requirements, tts_required=False))
     return result
 
 
 def check(source: Optional[str] = None, root: Optional[Path] = None, requirements: Optional[str] = None,
-          skip_pip: bool = False) -> dict[str, Any]:
-    manifest, base, _ = load_manifest(source)
-    return _check_runtime(root or runtime_root(), manifest, base, requirements, skip_pip=skip_pip)
+          skip_pip: bool = False, index: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    manifest, base, _, _ = load_manifest(source)
+    result = _check_runtime(root or runtime_root(), manifest, base, requirements, skip_pip=skip_pip)
+    if index is not None:
+        report = index_lock_report(index, read_current(root or runtime_root()))
+        result["index_lock"] = report
+        if not report.get("ok"):
+            result["blockers"] = list(result.get("blockers") or []) + list(report.get("blockers") or [])
+            result["ok"] = False
+            result["code"] = str(report.get("code") or CODE_CLIENT_STALE)
+    return result
 
 
 def require(source: Optional[str] = None, root: Optional[Path] = None, requirements: Optional[str] = None,
@@ -1112,7 +1294,17 @@ def run(args: argparse.Namespace) -> int:
                 return util.EXIT_FAIL
             return util.EXIT_OK
         if action == "check":
-            result = check(getattr(args, "lock", None), None if getattr(args, "runtime_root", None) is None else runtime_root(getattr(args, "runtime_root", None)), getattr(args, "requirements", None), getattr(args, "skip_pip", False))
+            index_payload = None
+            index_source = getattr(args, "index", None)
+            if index_source:
+                index_payload, _, _ = _read_json_source(index_source, timeout=30.0)
+            result = check(
+                getattr(args, "lock", None),
+                None if getattr(args, "runtime_root", None) is None else runtime_root(getattr(args, "runtime_root", None)),
+                getattr(args, "requirements", None),
+                getattr(args, "skip_pip", False),
+                index=index_payload,
+            )
         elif action == "bootstrap":
             result = bootstrap(
                 getattr(args, "lock", None),

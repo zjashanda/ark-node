@@ -142,6 +142,23 @@ def _valid_cached(root: Path, commit: str, sha256: str) -> bool:
     return data.get("commit") == commit and data.get("tarball_sha256") == sha256
 
 
+def _write_current(cache: Path, target: Path, meta: dict[str, Any], index_uri: str) -> None:
+    """Atomically record the runner that this node should use."""
+    current = {
+        "schema": "ark.runner.current.v1",
+        "commit": meta.get("commit"),
+        "tarball": meta.get("tarball"),
+        "tarball_sha256": meta.get("tarball_sha256"),
+        "path": str(target),
+        "prepared_at": meta.get("prepared_at") or time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "index_uri": index_uri,
+    }
+    path = cache / "current.json"
+    temp = cache / f".current-{os.getpid()}-{int(time.time() * 1000)}.json"
+    temp.write_text(json.dumps(current, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(temp, path)
+
+
 def prepare_runner(
     *,
     index_uri: str,
@@ -173,6 +190,7 @@ def prepare_runner(
     cache.mkdir(parents=True, exist_ok=True)
     target = cache / f"ark-node-{commit[:12]}-{sha256[:12]}"
     if _valid_cached(target, commit, sha256):
+        _write_current(cache, target, {"schema": SCHEMA, "commit": commit, "tarball": tarball_name, "tarball_sha256": sha256}, index_uri)
         return target, {"schema": SCHEMA, "commit": commit, "tarball_sha256": sha256, "cache": str(target), "reused": True}
 
     stamp = f"{os.getpid()}-{int(time.time() * 1000)}"
@@ -208,6 +226,7 @@ def prepare_runner(
         if target.exists():
             shutil.rmtree(target, ignore_errors=True)
         os.replace(temp_dir, target)
+        _write_current(cache, target, marker, index_uri)
         return target, {"schema": SCHEMA, **marker, "cache": str(target), "reused": False}
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)

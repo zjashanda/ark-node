@@ -69,6 +69,11 @@ class AgentSyncBootstrapTests(unittest.TestCase):
             )
             self.assertTrue((runner / "ark_node" / "__init__.py").is_file())
             self.assertFalse(info["reused"])
+            current = json.loads((runner.parent / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(current["schema"], "ark.runner.current.v1")
+            self.assertEqual(current["commit"], "a" * 40)
+            self.assertEqual(current["tarball_sha256"], info["tarball_sha256"])
+            self.assertEqual(current["path"], str(runner))
             runner2, info2 = module.prepare_runner(
                 index_uri=index.as_uri(),
                 meta_uri=meta.as_uri(),
@@ -137,6 +142,10 @@ class AgentSyncBootstrapTests(unittest.TestCase):
             payload = json.loads(output.getvalue())
             self.assertTrue(payload["ok"])
             self.assertTrue(Path(payload["runner"]).is_dir())
+            current = json.loads(
+                (Path(payload["runner"]).parent / "current.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(current["index_uri"], index.as_uri())
 
 
 if __name__ == "__main__":

@@ -456,7 +456,7 @@ class RuntimeUrlLockTests(unittest.TestCase):
             )
             server, base = self._serve(serving)
             try:
-                loaded, resolved_base, source = runtime.load_manifest(f"{base}/runtime.lock.json")
+                loaded, resolved_base, source, lock_sha = runtime.load_manifest(f"{base}/runtime.lock.json")
                 self.assertEqual(loaded["runtime_version"], "runtime-test")
                 self.assertTrue(resolved_base.startswith("http://127.0.0.1:"))
                 self.assertEqual(source, f"{base}/runtime.lock.json")

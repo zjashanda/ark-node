@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import time
@@ -205,6 +206,26 @@ def _read_stamp(target: Path) -> str:
         return ""
 
 
+def _local_dirty(target: Path) -> list[str]:
+    """Return git status entries for a repo worktree; empty when clean or non-git."""
+    if not (target / ".git").exists():
+        return []
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(target), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    return [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
+
+
 def _rename_with_retry(source: Path, target: Path, attempts: int = 6) -> None:
     last: OSError | None = None
     for index in range(attempts):
@@ -293,6 +314,15 @@ def sync_one(
         report["problems"] = problems
     if not apply:
         report.update({"ok": True, "action": "update-required", "code": "OK"})
+        return report
+    dirty = _local_dirty(target)
+    if dirty:
+        report.update({
+            "code": "BLOCKED_LOCAL_DIRTY",
+            "detail": "本地工作树有未提交改动，拒绝覆盖：" + "; ".join(dirty[:10]),
+            "action": "blocked",
+            "dirty": dirty[:50],
+        })
         return report
     cache = repos_root / ".cache"
     cache.mkdir(parents=True, exist_ok=True)

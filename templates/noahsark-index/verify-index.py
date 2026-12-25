@@ -177,6 +177,32 @@ def check_agent_layers(index, errors):
     check_agent_instruction_sync(sync, errors)
 
 
+def check_runtime_lock(index, errors):
+    """runtime_lock is optional for legacy indexes; when present it must be complete."""
+    lock = index.get("runtime_lock")
+    if lock is None:
+        return
+    if not isinstance(lock, dict) or not lock:
+        errors.append("runtime_lock 必须是非空对象")
+        return
+    uri = str(lock.get("uri") or "")
+    if not uri.startswith("https://"):
+        errors.append("runtime_lock.uri 必须是 https 地址")
+    try:
+        size = int(lock.get("bytes"))
+    except (TypeError, ValueError):
+        size = 0
+    if size <= 0:
+        errors.append("runtime_lock.bytes 必须是正整数")
+    if not SHA256_FORMAT.match(str(lock.get("sha256") or "")):
+        errors.append("runtime_lock.sha256 必须是 64 位小写十六进制")
+    if str(lock.get("runtime_version") or "").strip() == "":
+        errors.append("runtime_lock.runtime_version 不能为空")
+    req_sha = str(lock.get("requirements_sha256") or "")
+    if req_sha and not SHA256_FORMAT.match(req_sha):
+        errors.append("runtime_lock.requirements_sha256 必须是 64 位小写十六进制")
+
+
 def check_agent_bootstrap(bootstrap, errors):
     if bootstrap.get("schema") != SCHEMA_AGENT_BOOTSTRAP:
         errors.append("agent_bootstrap.schema 不是 %s" % SCHEMA_AGENT_BOOTSTRAP)
@@ -973,6 +999,7 @@ def main(argv=None):
         check_markdown(out_dir, index, errors)
         check_manifest(out_dir, manifest, index, errors)
         check_agent_layers(index, errors)
+        check_runtime_lock(index, errors)
         if args.layer_package:
             check_layer_package(args.layer_package, index, errors)
         if not args.skip_tools:

@@ -1283,6 +1283,8 @@ def build_index_json(cat, items, generated_at, content_commit):
         "role_ids": sorted(role_index),
         "compatible_with": ["ark.noahsark-index.v1"],
     }
+    if cat.get("runtime_lock"):
+        payload["runtime_lock"] = dict(cat["runtime_lock"])
     return payload
 
 

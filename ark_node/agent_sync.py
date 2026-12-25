@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import bootstrap, context as context_mod, identity, util
+from . import bootstrap, context as context_mod, identity, runtime as runtime_mod, session_guard, util
 
 SCHEMA_RECEIPT = "ark.agent-sync-receipt.v1"
 DEFAULT_INDEX = "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/noahsark/index.json"
@@ -639,6 +639,19 @@ def load_index(index_uri: str, timeout: float) -> dict[str, Any]:
     return payload
 
 
+def load_index_with_sha(index_uri: str, timeout: float) -> tuple[dict[str, Any], str]:
+    """Read the index and return ``(payload, raw_sha256)`` for provenance."""
+    resolved = bootstrap._index_json_uri(index_uri)
+    data = bootstrap._read_uri(resolved, timeout)
+    try:
+        payload = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SyncError("BLOCKED_SYNC_PROTOCOL", f"index is not valid JSON: {resolved}", stage="preflight") from exc
+    if not isinstance(payload, dict):
+        raise SyncError("BLOCKED_SYNC_PROTOCOL", "index must be a JSON object", stage="preflight")
+    return payload, hashlib.sha256(data).hexdigest()
+
+
 def load_layers(index_uri: str, sync: dict[str, Any], timeout: float, retries: int = 3) -> dict[str, Any]:
     manifest_raw = str(sync.get("manifest_uri") or "").strip()
     if not manifest_raw:
@@ -1249,7 +1262,15 @@ def sync_platform(args: argparse.Namespace) -> int:
     started_at = util.now_display()
 
     index_uri = str(args.index_uri or os.environ.get("ARK_INDEX_URI") or DEFAULT_INDEX)
-    index = load_index(index_uri, args.timeout)
+    index, index_sha256 = load_index_with_sha(index_uri, args.timeout)
+    index_snapshot = runtime_mod.write_index_snapshot(index, index_uri, index_sha256)
+    index_lock = runtime_mod.index_lock_report(index)
+    if args.apply and not index_lock.get("ok", True):
+        raise SyncError(
+            str(index_lock.get("code") or runtime_mod.CODE_CLIENT_STALE),
+            "; ".join(index_lock.get("problems") or ["runtime lock mismatch"]),
+            stage="runtime_lock",
+        )
     sync = index.get("agent_instruction_sync") or {}
     if not isinstance(sync, dict) or sync.get("schema") != "ark.agent-instruction-sync.v1":
         raise SyncError("BLOCKED_SYNC_PROTOCOL", "agent_instruction_sync missing", stage="preflight")
@@ -1266,6 +1287,12 @@ def sync_platform(args: argparse.Namespace) -> int:
             "agent_instruction_sync.enforce is not true; apply refused",
             stage="preflight",
         )
+    session_key = session_guard.resolve_key(context)
+    session_state = session_guard.adopt(
+        session_key,
+        str(index.get("version") or ""),
+        requires_new_session=bool(sync.get("requires_new_session_after_update")),
+    )
 
     layers = load_layers(index_uri, sync, args.timeout, args.retries)
     agent = multica_get(args.multica_bin, workspace_id, agent_id, args.timeout, args.retries)
@@ -1321,6 +1348,10 @@ def sync_platform(args: argparse.Namespace) -> int:
         "index_version": index.get("version"),
         "ruleset": str(index.get("version") or ""),
         "index_git_commit": index_git_commit,
+        "index_sha256": index_sha256,
+        "index_snapshot": str(index_snapshot),
+        "index_lock": index_lock,
+        "session_state": session_state,
         "root_commit": index_git_commit,
         "layer_version": layers["version"],
         "layers": {
@@ -1578,7 +1609,15 @@ def sync_local(args: argparse.Namespace) -> int:
         raise SyncError("BLOCKED_CONTEXT_MISSING", "--agent-dir required for local mode", stage="preflight")
     local_session_id = context_mod.require_local(session_id=args.session_id)
     index_uri = str(args.index_uri or os.environ.get("ARK_INDEX_URI") or DEFAULT_INDEX)
-    index = load_index(index_uri, args.timeout)
+    index, index_sha256 = load_index_with_sha(index_uri, args.timeout)
+    index_snapshot = runtime_mod.write_index_snapshot(index, index_uri, index_sha256)
+    index_lock = runtime_mod.index_lock_report(index)
+    if args.apply and not index_lock.get("ok", True):
+        raise SyncError(
+            str(index_lock.get("code") or runtime_mod.CODE_CLIENT_STALE),
+            "; ".join(index_lock.get("problems") or ["runtime lock mismatch"]),
+            stage="runtime_lock",
+        )
     sync = index.get("agent_instruction_sync") or {}
     if args.apply and str(sync.get("status") or "") != "available":
         raise SyncError(
@@ -1592,6 +1631,11 @@ def sync_local(args: argparse.Namespace) -> int:
             "agent_instruction_sync.enforce is not true; apply refused",
             stage="preflight",
         )
+    session_state = session_guard.adopt(
+        local_session_id,
+        str(index.get("version") or ""),
+        requires_new_session=bool(sync.get("requires_new_session_after_update")),
+    )
     gate = {"repos": {}, "blockers": [], "scope": "NA-REPO-NOT-APPLICABLE"}
     if not args.skip_repos:
         raw_root = getattr(args, "repos_root", None) or "repos"
@@ -1652,6 +1696,10 @@ def sync_local(args: argparse.Namespace) -> int:
                 receipt["repo_gate"] = gate["scope"]
                 receipt["status"] = "COMPLETE"
                 receipt["blockers"] = []
+                receipt["index_sha256"] = index_sha256
+                receipt["index_snapshot"] = str(index_snapshot)
+                receipt["index_lock"] = index_lock
+                receipt["session_state"] = session_state
                 util.atomic_write_json(receipt_path, receipt, 0o600)
     return code
 

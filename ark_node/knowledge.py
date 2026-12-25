@@ -755,6 +755,27 @@ def _is_contract_stale(detail: str) -> bool:
 def upload(args: argparse.Namespace) -> dict[str, Any]:
     """执行一次 batch/seal 上传，并回读 job；返回机器可读回执。"""
     topic, subject_key = _validate_upload_identity(args)
+    dry_run = bool(getattr(args, "dry_run", False))
+    from . import runtime as _runtime, session_guard
+    client_freshness = _runtime.client_freshness()
+    session_state = session_guard.check(
+        session_guard.resolve_key({"session_id": str(getattr(args, "session_id", "") or "")})
+    )
+    if not dry_run:
+        if session_state.get("stale"):
+            raise KnowledgeError(
+                "BLOCKED_SESSION_STALE",
+                str(session_state.get("detail") or "会话在体系更新前启动，请新开会话"),
+                "freshness",
+                {"session_state": session_state},
+            )
+        if not client_freshness.get("ok", True):
+            raise KnowledgeError(
+                str(client_freshness.get("code") or "BLOCKED_CLIENT_STALE"),
+                "; ".join(client_freshness.get("problems") or ["运行时与 index runtime_lock 不一致"]),
+                "freshness",
+                {"client_freshness": client_freshness},
+            )
     root = Path(getattr(args, "root", ".")).expanduser().resolve()
     file_paths = _resolve_upload_paths(root, list(getattr(args, "files", None) or []))
     lstest_gate = _preflight_execution_evidence(args, file_paths)
@@ -770,7 +791,6 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     hostname = str(identity_info.get("hostname") or identity.NA_HOSTNAME).strip() or identity.NA_HOSTNAME
     declared_ip = str(getattr(args, "ip", None) or identity_info.get("primary_ip") or NA_IP).strip() or NA_IP
     knowledge_api = str(getattr(args, "knowledge_api", None) or DEFAULT_KNOWLEDGE_API).rstrip("/")
-    dry_run = bool(getattr(args, "dry_run", False))
     network_receipt = None
     if not dry_run and not getattr(args, "skip_capability_check", False):
         try:
@@ -863,6 +883,8 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         "network": network_receipt,
         "capability": capability_receipt,
         "lstest_gate": lstest_gate,
+        "client_freshness": client_freshness,
+        "session_state": session_state,
         **{key: receipt.get(key) for key in ("group_id", "group_key", "workspace", "task_id", "topic", "node_scope", "batch_id", "trace_id", "snapshot_id", "snapshot_sha256", "file_count", "total_bytes", "changes", "blobs", "manifest")},
     }
     if dry_run:
@@ -934,6 +956,9 @@ def run(args: argparse.Namespace) -> int:
         if getattr(args, "knowledge_command", None) == "preflight":
             from . import knowledge_preflight
             return knowledge_preflight.run_cli(args)
+        if getattr(args, "knowledge_command", None) == "discover":
+            from . import discovery
+            return discovery.run(args)
         if getattr(args, "knowledge_command", None) != "upload":
             util.emit({"ok": False, "code": "KNOWLEDGE_COMMAND_UNKNOWN"})
             return util.EXIT_USAGE

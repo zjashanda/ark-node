@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from . import agent_sync, context as context_mod, netcheck, util, workspace_sync
+from . import agent_sync, context as context_mod, netcheck, runtime as runtime_mod, session_guard, util, workspace_sync
 
 SCHEMA_RECEIPT = "ark.agent-onboarding.v1"
 CORE_MARKERS = ("TIER1", "ARK_RULES", "L2_BASE", "L3_SYSTEM")
@@ -526,6 +526,8 @@ def _receipt(
         "ruleset": version,
         "index_git_commit": git_commit,
         "root_commit": git_commit,
+        "index_lock": ctx.get("index_lock") or {"status": "NA-NOT-CHECKED"},
+        "session_state": ctx.get("session_state") or {"status": "NA-NOT-CHECKED"},
         "layer_version": str(layers.get("version") or ""),
         "l2_sha256": layers.get("l2_sha256"),
         "l3_sha256": layers.get("l3_sha256"),
@@ -911,7 +913,24 @@ def run(args: argparse.Namespace) -> int:
             or os.environ.get("ARK_INDEX_URI")
             or DEFAULT_INDEX
         )
-        index = agent_sync.load_index(index_uri, args.timeout)
+        index, index_sha256 = agent_sync.load_index_with_sha(index_uri, args.timeout)
+        runtime_mod.write_index_snapshot(index, index_uri, index_sha256)
+        index_lock = runtime_mod.index_lock_report(index)
+        if getattr(args, "apply", False) is True and not index_lock.get("ok", True):
+            raise EnsureError(
+                str(index_lock.get("code") or runtime_mod.CODE_CLIENT_STALE),
+                "; ".join(index_lock.get("problems") or ["runtime lock mismatch"]),
+                stage="runtime_lock",
+            )
+        session_key = session_guard.resolve_key(ctx)
+        sync_contract = index.get("agent_instruction_sync") or {}
+        session_state = session_guard.adopt(
+            session_key,
+            str(index.get("version") or ""),
+            requires_new_session=bool(sync_contract.get("requires_new_session_after_update")),
+            source="agent-ensure",
+        )
+        ctx = {**ctx, "index_lock": index_lock, "session_state": session_state}
         contract = load_contract(index)
         layers = agent_sync.load_layers(index_uri, contract["sync"], args.timeout, args.retries)
         network = netcheck.check(

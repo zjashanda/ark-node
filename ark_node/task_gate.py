@@ -102,6 +102,41 @@ def _plan_template(task_id: str, issue_id: str, context: str, title: str) -> str
 """
 
 
+def client_freshness(index_uri: str = "") -> dict[str, Any]:
+    """Record local runtime/index freshness without performing device actions.
+
+    An explicit ``index_uri`` (or ``ARK_INDEX_URI``) is fetched; otherwise the
+    last cached index snapshot is used.  A stale runtime is fail-closed for
+    platform tasks; a missing snapshot is reported as UNKNOWN and recorded.
+    """
+    from . import runtime as _runtime
+    source = str(index_uri or os.environ.get("ARK_INDEX_URI") or "").strip()
+    index = None
+    if source:
+        try:
+            index, _, _ = _runtime.load_index_source(source, timeout=15.0)
+        except Exception as exc:  # noqa: BLE001 - fail closed with a stable code
+            return {
+                "schema": _runtime.SCHEMA_CLIENT_FRESHNESS,
+                "ok": False,
+                "status": "UNREACHABLE",
+                "code": "BLOCKED_INDEX_UNREACHABLE",
+                "detail": f"{type(exc).__name__}: {exc}",
+                "source": source,
+                "index_version": None,
+                "problems": [],
+                "blockers": [],
+            }
+    report = _runtime.client_freshness(index)
+    report["source"] = source or "snapshot"
+    return report
+
+
+def _session_state() -> dict[str, Any]:
+    from . import session_guard
+    return session_guard.check(session_guard.resolve_key())
+
+
 def create_task(
     task_id: str,
     *,
@@ -111,6 +146,7 @@ def create_task(
     title: str = "",
     execution_framework: str = "lstest",
     force: bool = False,
+    index_uri: str = "",
 ) -> dict[str, Any]:
     """Create a task directory and its registration record.
 
@@ -131,6 +167,28 @@ def create_task(
         issue = f"LOCAL-{task_id}" if context_value == "local_session" else NA_ISSUE
     if context_value == "platform_agent" and issue == NA_ISSUE:
         raise TaskGateError("BLOCKED_TASK_ISSUE_MISSING", "平台智能体创建任务必须提供 --issue-id")
+
+    freshness = client_freshness(index_uri)
+    session_state = _session_state()
+    if context_value == "platform_agent":
+        if freshness.get("status") == "UNREACHABLE":
+            raise TaskGateError(
+                str(freshness.get("code") or "BLOCKED_INDEX_UNREACHABLE"),
+                str(freshness.get("detail") or "index 不可读取，不能证明运行时新鲜度"),
+                {"client_freshness": freshness},
+            )
+        if freshness.get("status") == "STALE":
+            raise TaskGateError(
+                "BLOCKED_CLIENT_STALE",
+                "; ".join(freshness.get("problems") or ["运行时与 index runtime_lock 不一致"]),
+                {"client_freshness": freshness},
+            )
+        if session_state.get("stale"):
+            raise TaskGateError(
+                "BLOCKED_SESSION_STALE",
+                str(session_state.get("detail") or "会话在体系更新前启动，请新开会话"),
+                {"session_state": session_state},
+            )
 
     task_root = resolve_task_root(root)
     task_dir = (task_root / task_id).resolve()
@@ -173,6 +231,8 @@ def create_task(
         "knowledge_preflight_required": True,
         "required_dirs": list(REQUIRED_DIRS),
         "workspace_sync": {"status": "NA-NOT-RECORDED", "ok": None},
+        "client_freshness": freshness,
+        "session_state": session_state,
     }
     from . import runtime as _runtime
     record["runtime_env"] = _runtime.evidence()
@@ -327,6 +387,9 @@ def task_create_command(args: Any) -> int:
             title=getattr(args, "title", "") or "",
             execution_framework=getattr(args, "execution_framework", "lstest") or "lstest",
             force=bool(getattr(args, "force", False)),
+            index_uri=str(getattr(args, "index_uri", "") or "")
+            if isinstance(getattr(args, "index_uri", ""), str)
+            else "",
         )
     except TaskGateError as exc:
         util.emit(exc.as_dict())

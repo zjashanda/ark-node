@@ -71,6 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
     task_create.add_argument("--repos-root", default=None, help="工作区 repos 根目录；缺省 <workspace>/repos")
     task_create.add_argument("--repos", default="ark-node,lstest,burner,usb-tree")
     task_create.add_argument("--workspace-sync-timeout", type=float, default=180.0)
+    task_create.add_argument("--index-uri", default=None, help="index.json 路径或 URL；用于 runtime_lock 对账")
     task_create.add_argument(
         "--no-workspace-sync",
         action="store_true",
@@ -109,6 +110,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_check.add_argument("--runtime-root", default=None, help="运行时根目录")
     run_check.add_argument("--requirements", default=None, help="依赖锁路径")
     run_check.add_argument("--skip-pip", action="store_true", help="只校验版本和文件，不执行 pip check")
+    run_check.add_argument("--index", default=None, help="index.json 路径或 URL；校验 runtime_lock 对账")
     run_evidence = run_sub.add_parser("evidence", help="记录当前解释器与运行时证据（任务门禁用）")
     run_evidence.add_argument("--runtime-root", default=None, help="运行时根目录")
     run_evidence.add_argument("--no-imports", action="store_true", help="跳过关键依赖导入探针")
@@ -192,6 +194,16 @@ def build_parser() -> argparse.ArgumentParser:
     preflight.add_argument("--allow-stale", action="store_true")
     preflight.add_argument("--dry-run", action="store_true")
     preflight.add_argument("--json", action="store_true")
+    discover = knowledge_sub.add_parser("discover", help="只读扫描任务目录，生成待审核发现与复用统计")
+    discover.add_argument("--task-dir", default=None, help="任务目录；只读扫描")
+    discover.add_argument("--root", default=None, help="扫描根目录（与 --task-dir 二选一）")
+    discover.add_argument("--task-id", default="", help="任务号；缺省用目录名")
+    discover.add_argument("--knowledge-api", default=None, help="8091 基址；缺省 ARK_KNOWLEDGE_API")
+    discover.add_argument("--no-reuse", action="store_true", help="跳过 8091 复用查询")
+    discover.add_argument("--reuse-limit", type=int, default=20, help="最多查询多少个候选")
+    discover.add_argument("--timeout", type=float, default=5.0)
+    discover.add_argument("--out", default=None, help="发现报告输出路径")
+    discover.add_argument("--json", action="store_true")
     bootstrap = sub.add_parser("bootstrap", help="初始化或更新本地锦衣卫 agent.md")
     bootstrap.add_argument("--index-uri", required=True, help="index.md 或 index.json 的本地/HTTP 地址")
     bootstrap.add_argument("--agent-dir", default=".noahsark/jinyiwei", help="本地锦衣卫目录")
