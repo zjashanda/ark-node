@@ -1,7 +1,7 @@
 {
   "schema": "ark.noahsark-index.catalog.v2",
   "name": "noahsark-index",
-  "version": "2.9.41",
+  "version": "2.9.42",
   "title": "NoahsArk 资源总览",
   "oss": {
     "bucket": "listenai-test-internal-2",
@@ -1469,7 +1469,7 @@
           "kind": "git",
           "title": "知识客户端与回写契约",
           "status": "available",
-          "version": "main@ebe0237fcc27",
+          "version": "main@1f514a36d512",
           "roles": [
             "coordinator",
             "node-executor",
@@ -1482,7 +1482,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "docs/kb-sync.md",
-          "commit": "ebe0237fcc27bbb47f4a2661d56be975bb3027f3",
+          "commit": "1f514a36d512217975e6bf8dc0ebd1f49e9311cc",
           "summary": "查询、knowledge upload、审核后入库与增量索引的契约；工具入口 tools/kb.py。"
         },
         {
@@ -1675,7 +1675,7 @@
           "kind": "git",
           "title": "知识账本",
           "status": "available",
-          "version": "main@ebe0237fcc27",
+          "version": "main@1f514a36d512",
           "roles": [
             "coordinator",
             "knowledge-curator"
@@ -1683,7 +1683,7 @@
           "requires": [],
           "git": "zjashanda/ark-kb",
           "file": "registry/skills.json",
-          "commit": "ebe0237fcc27bbb47f4a2661d56be975bb3027f3",
+          "commit": "1f514a36d512217975e6bf8dc0ebd1f49e9311cc",
           "summary": "全部仓库与技能条目账本（含内部/项目级技能），是检索入口而非发布集。"
         },
         {
@@ -1892,13 +1892,13 @@
           "kind": "git",
           "title": "ark-kb · 知识库",
           "status": "available",
-          "version": "main@ebe0237fcc27",
+          "version": "main@1f514a36d512",
           "roles": [
             "knowledge-curator"
           ],
           "requires": [],
           "git": "zjashanda/ark-kb",
-          "commit": "ebe0237fcc27bbb47f4a2661d56be975bb3027f3",
+          "commit": "1f514a36d512217975e6bf8dc0ebd1f49e9311cc",
           "summary": "知识账本与检索；写入前先过时间口径与必填字段校验。"
         },
         {
@@ -2386,7 +2386,7 @@
           "kind": "git",
           "title": "知识同步契约",
           "status": "available",
-          "version": "main@ebe0237fcc27",
+          "version": "main@1f514a36d512",
           "roles": [
             "knowledge-curator",
             "coordinator"
@@ -2396,7 +2396,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "docs/kb-sync.md",
-          "commit": "ebe0237fcc27bbb47f4a2661d56be975bb3027f3",
+          "commit": "1f514a36d512217975e6bf8dc0ebd1f49e9311cc",
           "summary": "知识查询留痕、交付位与回流顺序。"
         },
         {
@@ -2404,7 +2404,7 @@
           "kind": "git",
           "title": "检查点契约",
           "status": "available",
-          "version": "main@ebe0237fcc27",
+          "version": "main@1f514a36d512",
           "roles": [
             "knowledge-curator"
           ],
@@ -2413,7 +2413,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "schema/checkpoint.v1.json",
-          "commit": "ebe0237fcc27bbb47f4a2661d56be975bb3027f3",
+          "commit": "1f514a36d512217975e6bf8dc0ebd1f49e9311cc",
           "summary": "ark.checkpoint.v1：事件驱动检查点。"
         },
         {
@@ -2421,7 +2421,7 @@
           "kind": "git",
           "title": "交付位契约",
           "status": "available",
-          "version": "main@ebe0237fcc27",
+          "version": "main@1f514a36d512",
           "roles": [
             "knowledge-curator"
           ],
@@ -2430,7 +2430,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "schema/delivery.v1.json",
-          "commit": "ebe0237fcc27bbb47f4a2661d56be975bb3027f3",
+          "commit": "1f514a36d512217975e6bf8dc0ebd1f49e9311cc",
           "summary": "ark.delivery.v1：归档/回流/回查三状态位。"
         },
         {
@@ -2438,7 +2438,7 @@
           "kind": "git",
           "title": "回流门禁",
           "status": "available",
-          "version": "main@ebe0237fcc27",
+          "version": "main@1f514a36d512",
           "roles": [
             "knowledge-curator"
           ],
@@ -2447,7 +2447,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "docs/reflow-gate.md",
-          "commit": "ebe0237fcc27bbb47f4a2661d56be975bb3027f3",
+          "commit": "1f514a36d512217975e6bf8dc0ebd1f49e9311cc",
           "summary": "只允许 formal 回执回流，按 run_id 幂等。"
         }
       ]
@@ -2532,7 +2532,7 @@
           "kind": "git",
           "title": "资产搜索索引",
           "status": "available",
-          "version": "main@ebe0237fcc27",
+          "version": "main@1f514a36d512",
           "roles": [
             "knowledge-curator"
           ],
@@ -2542,7 +2542,7 @@
           ],
           "git": "zjashanda/ark-kb",
           "file": "docs/tts-library-index.md",
-          "commit": "ebe0237fcc27bbb47f4a2661d56be975bb3027f3",
+          "commit": "1f514a36d512217975e6bf8dc0ebd1f49e9311cc",
           "summary": "只存 ID/键/SHA/作用域，不存音频本体。"
         },
         {
