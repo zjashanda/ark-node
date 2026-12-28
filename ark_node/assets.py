@@ -61,6 +61,13 @@ def _sha256_file(path: Path) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
+def _asset_download_url(entry: dict[str, Any]) -> str:
+    oss_key = _text(entry.get("oss_key")).lstrip("/")
+    if oss_key:
+        return f"{OBJECT_BASE.rstrip('/')}/{oss_key}"
+    return _text(entry.get("oss_url"))
+
+
 def _headers(node: str, token: str = "", knowledge: bool = False) -> dict[str, str]:
     headers = {
         "Accept": "application/json",
@@ -347,7 +354,7 @@ def fetch(args: Any) -> dict:
     if status != 200:
         raise AssetError("ASSET_NOT_PUBLISHED", asset_id, entry)
     sha256 = _text(entry.get("sha256")).lower()
-    url = _text(entry.get("oss_url")) or (OBJECT_BASE.rstrip("/") + "/" + _text(entry.get("oss_key")))
+    url = _asset_download_url(entry)
     dest_root = Path(str(getattr(args, "dest", "") or ".")).expanduser()
     target = dest_root / asset_id / _text(entry.get("version")) / _text(entry.get("file"))
     target.parent.mkdir(parents=True, exist_ok=True)

@@ -104,6 +104,36 @@ class IntakeTests(unittest.TestCase):
 
 
 class FetchTests(unittest.TestCase):
+    def test_fetch_uses_current_base_when_registry_url_is_stale(self) -> None:
+        payload = b"tool-bytes"
+        digest = hashlib.sha256(payload).hexdigest()
+        key = f"noahsark/assets/blobs/{digest[:2]}/{digest}/cskburn"
+        entry = {
+            "id": "arcs-cskburn",
+            "version": "2.0.9",
+            "file": "cskburn",
+            "bytes": len(payload),
+            "sha256": digest,
+            "oss_key": key,
+            "oss_url": "https://listenai-test-internal.oss-cn-beijing.aliyuncs.com/" + key,
+        }
+        expected = "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/" + key
+        with tempfile.TemporaryDirectory() as tmp:
+            def fake_download(url, headers, destination, timeout=120.0):
+                self.assertEqual(url, expected)
+                destination.write_bytes(payload)
+                return digest, len(payload)
+
+            with mock.patch.object(
+                assets,
+                "OBJECT_BASE",
+                "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com",
+            ):
+                with mock.patch.object(assets, "_request", return_value=(200, entry)):
+                    with mock.patch.object(assets, "_download", side_effect=fake_download):
+                        result = assets.fetch(args(id="arcs-cskburn", dest=tmp))
+        self.assertEqual(result["sha256"], digest)
+
     def test_fetch_verifies_sha_and_writes_dest(self) -> None:
         payload = b"tool-bytes"
         digest = hashlib.sha256(payload).hexdigest()
