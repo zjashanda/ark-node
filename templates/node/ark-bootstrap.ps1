@@ -16,6 +16,7 @@ param(
     [switch]$CreateAgent,
     [switch]$AllowDevBootstrap,
     [string]$IndexUrl = 'https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/index.json',
+    [string]$SyncPointer = '',
     [string]$Workspace = '',
     [string]$ToolsManifestUrl = '',
     [string]$StorageUrl = '',
@@ -667,15 +668,15 @@ try {
     Add-Step 'ark-sync' 'INSTALLED' $syncPath
 
     $env:ARK_WORKSPACE_ROOT = $script:WorkspaceRoot
-    $check1 = Invoke-NodeScript $syncPath @{ Root = $script:WorkspaceRoot; Check = $true }
+    $check1 = Invoke-NodeScript $syncPath @{ Root = $script:WorkspaceRoot; Check = $true; Pointer = $SyncPointer }
     if ($check1.code -ne 0 -and $check1.code -ne 2) {
         Stop-Bootstrap 'BLOCKED_WORKSPACE_SYNC' ('ark-sync -Check failed with exit ' + $check1.code + ': ' + $check1.output) 'sync'
     }
-    $synced = Invoke-NodeScript $syncPath @{ Root = $script:WorkspaceRoot; Sync = $true; Force = $true }
+    $synced = Invoke-NodeScript $syncPath @{ Root = $script:WorkspaceRoot; Sync = $true; Force = $true; Pointer = $SyncPointer }
     if ($synced.code -ne 0) {
         Stop-Bootstrap 'BLOCKED_WORKSPACE_SYNC' ('ark-sync -Sync failed with exit ' + $synced.code + ': ' + $synced.output) 'sync'
     }
-    $check2 = Invoke-NodeScript $syncPath @{ Root = $script:WorkspaceRoot; Check = $true }
+    $check2 = Invoke-NodeScript $syncPath @{ Root = $script:WorkspaceRoot; Check = $true; Pointer = $SyncPointer }
     if ($check2.code -ne 0) {
         Stop-Bootstrap 'BLOCKED_WORKSPACE_SYNC' ('ark-sync post-check failed with exit ' + $check2.code + ': ' + $check2.output) 'sync'
     }
