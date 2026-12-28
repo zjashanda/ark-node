@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import re
+import socket
 import subprocess
 import urllib.error
 import urllib.request
@@ -34,6 +35,12 @@ EXTRA_MESSAGES_ZH = {
     "BLOCKED_AGENT_SYNC": "ruleset 或 L2/L3 层内容与索引层不一致，拒绝完成。",
     "BLOCKED_AGENT_READBACK": "写入后回读的说明或描述与目标不一致，接入未完成。",
     "BLOCKED_RUNTIME_MISMATCH": "智能体缺少或 runtime 绑定不符，接入未完成。",
+    "BLOCKED_RUNTIME_UNAVAILABLE": "统一运行时不可用或未通过检查，接入未完成。",
+    "BLOCKED_STALE_REPO": "工作区仓库未与 index pin 对齐，或仓库门禁未执行，接入未完成。",
+    "BLOCKED_CAPABILITY_UNAVAILABLE": "8090/8091 能力握手未通过，接入未完成。",
+    "BLOCKED_SERVICE_UNREACHABLE": "8090/8091 在当前网段不可达，接入未完成。",
+    "BLOCKED_NETWORK_NOT_TRUSTED": "当前网段不在受信 LAN 列表内，接入未完成。",
+    "BLOCKED_WORKSPACE_SYNC": "OSS 工作区同步失败，接入未完成。",
     "FAILED_PLATFORM_CREATE": "平台创建智能体失败，未继续写入说明。",
 }
 
@@ -283,6 +290,202 @@ def _apply_role_gate(args: argparse.Namespace, index: dict[str, Any], contract: 
     return policy
 
 
+def _configure_repo_args(args: argparse.Namespace, policy: dict[str, Any]) -> None:
+    required = policy.get("required_repos") or []
+    if required:
+        setattr(args, "required_repos", ",".join(str(item) for item in required))
+
+
+def _gate_for_policy(args: argparse.Namespace, index: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
+    if not policy.get("repo_gate_required"):
+        return {"scope": "NA-ROLE-NOT-REQUIRES-REPOS", "repos": {}, "blockers": []}
+    return agent_sync.platform_repo_gate(args, index)
+
+
+def _assert_repo_gate(args: argparse.Namespace, policy: dict[str, Any], gate: dict[str, Any]) -> None:
+    if not policy.get("repo_gate_required"):
+        return
+    if getattr(args, "skip_repos", False):
+        raise EnsureError(
+            "BLOCKED_STALE_REPO",
+            "formal onboarding cannot use --skip-repos; use it only for offline diagnostics",
+            stage="repo_gate",
+        )
+    scope = str(gate.get("scope") or "")
+    if scope in ("", "NA-REPO-NOT-APPLICABLE"):
+        raise EnsureError(
+            "BLOCKED_STALE_REPO",
+            "repo gate was not evaluated; pass --repos-root or let ensure resolve the workspace",
+            stage="repo_gate",
+            target=scope or None,
+        )
+    blockers = gate.get("blockers") or []
+    if blockers:
+        detail = "; ".join(
+            ": ".join(
+                part for part in (
+                    str(item.get("code") or "").strip(),
+                    str(item.get("detail") or "").strip(),
+                ) if part
+            ) or str(item)
+            for item in blockers
+            if isinstance(item, dict) or item
+        )
+        raise EnsureError(
+            "BLOCKED_STALE_REPO",
+            "repo gate blockers: " + (detail or "unknown"),
+            stage="repo_gate",
+            actual=blockers,
+        )
+
+
+def _assert_capabilities(policy: dict[str, Any], capabilities: dict[str, Any]) -> None:
+    if not policy.get("service_capabilities_required"):
+        return
+    status = str((capabilities or {}).get("status") or "")
+    if not status or status.startswith("NA-"):
+        raise EnsureError(
+            "BLOCKED_CAPABILITY_UNAVAILABLE",
+            "service capabilities not verified: " + (status or "NA-NOT-PROBED"),
+            stage="capability",
+        )
+
+
+def _runtime_check_ok(payload: dict[str, Any]) -> bool:
+    return bool(
+        payload.get("ok") is True
+        and str(payload.get("import_checks") or "") == "OK"
+        and str(payload.get("pip_check") or "") == "OK"
+    )
+
+
+def _runtime_launcher(args: argparse.Namespace) -> Path:
+    raw_root = _arg(args, "repos_root")
+    repos_root = Path(raw_root).expanduser() if raw_root else (util.workspace_root() / "repos")
+    node = repos_root / "ark-node"
+    if os.name == "nt":
+        return node / "bin" / "ark-python.ps1"
+    return node / "bin" / "ark-python.sh"
+
+
+def _record_runtime_check(
+    args: argparse.Namespace,
+    ctx: dict[str, Any],
+    policy: dict[str, Any],
+) -> dict[str, Any]:
+    """Record the real unified-runtime check, not just the index lock.
+
+    The bootstrap writes its verified ``ark-python --check`` JSON and passes
+    it in.  Direct callers without that handoff run the same fixed entrypoint
+    themselves.  Either way the receipt must carry ok/import/pip evidence.
+    """
+    if not policy.get("runtime_required"):
+        result = {"status": "NA-ROLE-NOT-REQUIRES-RUNTIME"}
+        setattr(args, "_runtime_check", result)
+        return result
+
+    if getattr(args, "apply", False) is not True:
+        result = {"status": "NA-DRY-RUN"}
+        setattr(args, "_runtime_check", result)
+        return result
+
+    receipt_path = _arg(args, "runtime_check_receipt")
+    if receipt_path:
+        try:
+            payload = json.loads(Path(receipt_path).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise EnsureError(
+                "BLOCKED_RUNTIME_UNAVAILABLE",
+                f"runtime check receipt unreadable: {receipt_path}: {type(exc).__name__}",
+                stage="runtime",
+                target=str(receipt_path),
+            ) from exc
+        if not isinstance(payload, dict) or not _runtime_check_ok(payload):
+            raise EnsureError(
+                "BLOCKED_RUNTIME_UNAVAILABLE",
+                "runtime check receipt did not pass ok/import_checks/pip_check",
+                stage="runtime",
+                target=str(receipt_path),
+                actual=payload if isinstance(payload, dict) else None,
+            )
+        result = dict(payload)
+        result["status"] = "PASS"
+        setattr(args, "_runtime_check", result)
+        return result
+
+    launcher = _runtime_launcher(args)
+    if not launcher.is_file():
+        raise EnsureError(
+            "BLOCKED_RUNTIME_UNAVAILABLE",
+            f"unified runtime entrypoint missing: {launcher}",
+            stage="runtime",
+            target=str(launcher),
+        )
+    if os.name == "nt":
+        command = [
+            "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", str(launcher), "--check",
+        ]
+    else:
+        command = [str(launcher), "--check"]
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=float(getattr(args, "timeout", 20.0)) + 120.0,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise EnsureError(
+            "BLOCKED_RUNTIME_UNAVAILABLE",
+            f"unified runtime check failed to start: {type(exc).__name__}",
+            stage="runtime",
+            target=str(launcher),
+        ) from exc
+    payload: dict[str, Any] = {}
+    match = re.search(r"\{.*\}", proc.stdout, re.S)
+    if match:
+        try:
+            payload = json.loads(match.group(0))
+        except ValueError:
+            payload = {}
+    if proc.returncode != 0 or not isinstance(payload, dict) or not _runtime_check_ok(payload):
+        raise EnsureError(
+            "BLOCKED_RUNTIME_UNAVAILABLE",
+            "unified runtime check did not return ok/import_checks=OK/pip_check=OK",
+            stage="runtime",
+            target=str(launcher),
+            actual=(payload or {"exit": proc.returncode, "stderr": (proc.stderr or "")[-300:]}),
+        )
+    result = dict(payload)
+    result["status"] = "PASS"
+    setattr(args, "_runtime_check", result)
+    return result
+
+
+def _prepare_onboarding(
+    args: argparse.Namespace,
+    ctx: dict[str, Any],
+    index: dict[str, Any],
+    contract: dict[str, Any],
+    agent: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    policy = _apply_role_gate(args, index, contract, agent)
+    _configure_repo_args(args, policy)
+    _sync_workspace(args, policy)
+    gate = _gate_for_policy(args, index, policy)
+    _assert_repo_gate(args, policy, gate)
+    if policy.get("service_capabilities_required"):
+        capabilities = check_service_capabilities(args, contract)
+    else:
+        capabilities = {"status": "NA-ROLE-NOT-REQUIRES-CAPABILITIES"}
+    _assert_capabilities(policy, capabilities)
+    _record_runtime_check(args, ctx, policy)
+    return policy, gate, capabilities
+
+
 def _sync_workspace(args: argparse.Namespace, policy: dict[str, Any]) -> dict[str, Any]:
     """接入时把节点工作区仓库恢复为 OSS 最新包。"""
     if not policy.get("repo_gate_required"):
@@ -297,6 +500,7 @@ def _sync_workspace(args: argparse.Namespace, policy: dict[str, Any]) -> dict[st
     names = raw_names.split(",") if isinstance(raw_names, str) else list(raw_names)
     raw_root = _arg(args, "repos_root")
     repos_root = Path(raw_root).expanduser().resolve() if raw_root else (util.workspace_root() / "repos").resolve()
+    setattr(args, "repos_root", str(repos_root))
     report = workspace_sync.sync_many(
         [str(name) for name in names],
         repos_root=repos_root,
@@ -320,17 +524,42 @@ def _capability_get(url: str, expected_protocol: str, timeout: float) -> dict[st
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             payload = json.loads(response.read().decode("utf-8", "replace"))
-    except Exception as exc:  # noqa: BLE001 - onboarding must fail closed
+    except urllib.error.HTTPError as exc:
+        # Capability endpoints are public.  A 401/403 here means the service
+        # rejected the source network, not that the caller forgot a token.
+        code = "BLOCKED_NETWORK_NOT_TRUSTED" if exc.code in (401, 403) else "BLOCKED_CAPABILITY_UNAVAILABLE"
+        raise EnsureError(
+            code,
+            f"capability request rejected: {url}: HTTP {exc.code}",
+            stage="capability",
+            target=url,
+            actual=exc.code,
+        ) from exc
+    except (urllib.error.URLError, TimeoutError, ConnectionError, socket.timeout, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise EnsureError(
+            "BLOCKED_SERVICE_UNREACHABLE",
+            f"capability endpoint unreachable: {url}: {type(exc).__name__}: {reason}",
+            stage="capability",
+            target=url,
+        ) from exc
+    except (ValueError, UnicodeDecodeError) as exc:
         raise EnsureError(
             "BLOCKED_CAPABILITY_UNAVAILABLE",
-            f"capability request failed: {url}: {type(exc).__name__}",
+            f"capability payload is not valid JSON: {url}: {type(exc).__name__}",
             stage="capability",
             target=url,
         ) from exc
     if not isinstance(payload, dict):
         raise EnsureError("BLOCKED_CAPABILITY_UNAVAILABLE", "capability payload is not an object", stage="capability", target=url)
     actual = str(payload.get("knowledge_upload_protocol") or payload.get("protocol_version") or "")
-    if actual and actual != expected_protocol:
+    if not actual:
+        raise EnsureError(
+            "BLOCKED_CAPABILITY_UNAVAILABLE",
+            f"capability payload has no protocol declaration: {url}",
+            stage="capability", target=url, expected=expected_protocol,
+        )
+    if actual != expected_protocol:
         raise EnsureError(
             "BLOCKED_CAPABILITY_UNAVAILABLE",
             f"protocol mismatch: expected={expected_protocol} actual={actual}",
@@ -342,10 +571,8 @@ def _capability_get(url: str, expected_protocol: str, timeout: float) -> dict[st
 def check_service_capabilities(args: argparse.Namespace, contract: dict[str, Any]) -> dict[str, Any]:
     spec = contract.get("service_capabilities") or {}
     required = str(spec.get("required_protocol") or "2.0.0")
-    storage = _arg(args, "storage_url") or os.environ.get("ARK_STORAGE_URL", "")
-    knowledge = _arg(args, "knowledge_url") or os.environ.get("ARK_KNOWLEDGE_URL", "")
-    if not storage or not knowledge:
-        return {"status": "NA-ENDPOINT-NOT-PROVIDED", "required_protocol": required}
+    storage = _arg(args, "storage_url") or os.environ.get("ARK_STORAGE_URL", "") or netcheck.DEFAULT_STORAGE
+    knowledge = _arg(args, "knowledge_url") or os.environ.get("ARK_KNOWLEDGE_URL", "") or netcheck.DEFAULT_KNOWLEDGE
     return {
         "status": "PASS",
         "required_protocol": required,
@@ -539,6 +766,7 @@ def _receipt(
             "l3_sha_match": bool(validation.get("l3_sha_match", False)),
         },
         "runtime_id": runtime_id or None,
+        "runtime_check": getattr(args, "_runtime_check", {"status": "NA-NOT-RUN"}),
         "description": {
             "before": current_desc,
             "after": target_desc,
@@ -614,17 +842,21 @@ def _ensure_platform(
     agent_name = str(ctx.get("agent_name") or "")
     version = str(index.get("version") or "")
     required = contract["required_markers"]
-    policy = _apply_role_gate(args, index, contract)
-    _sync_workspace(args, policy)
-    gate = agent_sync.platform_repo_gate(args, index)
-    capabilities = check_service_capabilities(args, contract)
     apply = getattr(args, "apply", False) is True
     create = getattr(args, "create", False) is True
 
     agent = find_agent(args, workspace_id, agent_id, agent_name)
+    if agent is None and apply and not create:
+        raise EnsureError(
+            "BLOCKED_APPROVAL_REQUIRED",
+            "creating a missing agent requires --create with --apply",
+            stage="preflight",
+        )
+
+    policy, gate, capabilities = _prepare_onboarding(args, ctx, index, contract)
     if agent is None:
         return _ensure_create(
-            args, ctx, index, contract, layers, gate,
+            args, ctx, index, contract, layers, gate, capabilities, policy,
             workspace_id=workspace_id, agent_name=agent_name, required=required,
             version=version, apply=apply, create=create,
         )
@@ -635,7 +867,6 @@ def _ensure_platform(
     current = agent_sync.agent_instructions(agent)
     current_desc = str(agent.get("description") or "")
     runtime_id = _agent_runtime(agent) or _arg(args, "runtime")
-    policy = _apply_role_gate(args, index, contract, agent)
     rendered, _meta = _render(
         args, current=current, index=index, layers=layers,
         agent_name=name, agent_description=current_desc,
@@ -714,6 +945,8 @@ def _ensure_create(
     contract: dict[str, Any],
     layers: dict[str, Any],
     gate: dict[str, Any],
+    capabilities: dict[str, Any],
+    policy: dict[str, Any],
     *,
     workspace_id: str,
     agent_name: str,
@@ -734,7 +967,6 @@ def _ensure_create(
     )
     if not validation["ok"]:
         raise _validation_error(validation, stage="template")
-    capabilities = check_service_capabilities(args, contract)
 
     if not (apply and create):
         status = "PREVIEW"
@@ -750,6 +982,7 @@ def _ensure_create(
                 "creating a missing agent requires --create with --apply",
                 stage="preflight",
             )
+        receipt["role"] = policy["role"]
         return _emit(args, ctx, receipt, write=False)
 
     if not agent_name:
@@ -781,6 +1014,7 @@ def _ensure_create(
         current="", target=rb_text, current_desc="", target_desc=rb_desc,
         validation=rb_valid, capabilities=capabilities,
     )
+    receipt["role"] = policy["role"]
     return _emit(args, ctx, receipt, write=True)
 
 

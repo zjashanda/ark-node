@@ -306,6 +306,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="跳过接入时的 OSS 工作区同步（仅离线诊断；正式接入不得使用）",
     )
     ensure.add_argument("--workspace-sync-timeout", type=float, default=180.0)
+    ensure.add_argument("--runtime-check-receipt", default=None, help="bootstrap 已生成的 ark-python --check JSON 回执")
     ensure.add_argument(
         "--apply",
         action="store_true",

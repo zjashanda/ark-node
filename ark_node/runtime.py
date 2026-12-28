@@ -1125,7 +1125,17 @@ def bootstrap(source: Optional[str] = None, root: Optional[Path] = None, require
     current = read_current(run_root)
     if current and not force:
         check = _check_runtime(run_root, manifest, base, requirements, skip_pip=False, tts_required=False)
-        if check.get("ok") and _layout_complete(python_root, artifact_sha, run_version):
+        base_mismatch = any(
+            str(item.get("code") or "") == "RUNTIME_BASE_MISMATCH"
+            for item in (check.get("warnings") or [])
+            if isinstance(item, dict)
+        )
+        if base_mismatch:
+            # A venv can import every package and still be based on an older
+            # portable Python.  Treat that as a rebuild condition so a task
+            # never runs on an environment different from the lock declaration.
+            force = True
+        elif check.get("ok") and _layout_complete(python_root, artifact_sha, run_version):
             return {**check, "reused": True, "manifest": source_text, "requirements": str(req)}
     cache = run_root / "cache" / "runtime"
     cache.mkdir(parents=True, exist_ok=True)

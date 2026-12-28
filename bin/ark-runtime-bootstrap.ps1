@@ -98,7 +98,14 @@ if ((Test-Path -LiteralPath $currentPath -PathType Leaf) -and -not $Force) {
     if ($LASTEXITCODE -eq 0) {
         try {
             $probeObj = ($probeRaw | Out-String) | ConvertFrom-Json
-            if ($probeObj.runtime_version -eq $runVersion -and
+            $baseMismatch = @($probeObj.warnings | Where-Object { $_.code -eq 'RUNTIME_BASE_MISMATCH' }).Count -gt 0
+            if ($baseMismatch) {
+                # A venv created from an older portable Python can still import
+                # today's packages, but it is not the runtime the lock declares.
+                # Rebuild both the portable runtime and the venv instead of
+                # silently accepting the warning.
+                $Force = $true
+            } elseif ($probeObj.runtime_version -eq $runVersion -and
                 [string]$probeObj.requirements_sha256 -eq $reqSha -and
                 (Test-RuntimeLayout $pythonRoot $artifact.sha256 $runVersion)) {
                 $probeRaw | Out-String | ForEach-Object { $_.TrimEnd() }

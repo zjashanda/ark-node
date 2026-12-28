@@ -145,7 +145,6 @@ class EnsureTestBase(unittest.TestCase):
             "ensure",
             "--index-uri",
             str(self.index),
-            "--skip-repos",
             "--skip-workspace-sync",
             "--multica-bin",
             "multica",
@@ -178,7 +177,24 @@ class EnsureTestBase(unittest.TestCase):
 
     def run_ensure(self, args: object) -> tuple[int, dict]:
         output = io.StringIO()
-        with no_ark_env(), contextlib.redirect_stdout(output):
+        gate = {"scope": "EXPLICIT", "repos": {}, "blockers": []}
+
+        def fake_runtime_check(_args, _ctx, _policy):
+            result = {
+                "status": "PASS",
+                "ok": True,
+                "import_checks": "OK",
+                "pip_check": "OK",
+                "runtime_version": "test-runtime",
+            }
+            setattr(_args, "_runtime_check", result)
+            return result
+
+        with no_ark_env(), contextlib.redirect_stdout(output), mock.patch.object(
+            agent_ensure.agent_sync, "platform_repo_gate", return_value=gate
+        ), mock.patch.object(
+            agent_ensure, "_record_runtime_check", side_effect=fake_runtime_check
+        ):
             code = agent_ensure.run(args)
         return code, json.loads(output.getvalue())
 
@@ -197,13 +213,23 @@ class EnsureFlowTest(EnsureTestBase):
             result = agent_ensure._sync_workspace(args, policy)
         self.assertEqual(result["status"], "PASS")
         self.assertEqual(sync.call_args.kwargs["repos_root"], (self.root / "repos").resolve())
+        self.assertEqual(args.repos_root, str((self.root / "repos").resolve()))
 
     def test_apply_blocks_when_workspace_sync_fails(self) -> None:
         args = self.args(apply=True)
         args.skip_workspace_sync = False
         args.repos_root = str(self.root / "repos")
         report = {"ok": False, "code": "BLOCKED_WORKSPACE_SYNC", "repos": {}}
-        with mock.patch.object(agent_ensure.workspace_sync, "sync_many", return_value=report):
+        agent = {
+            "id": "ag",
+            "name": "test-agent",
+            "instructions": CANONICAL,
+            "description": CANONICAL_DESC,
+            "runtime_id": "rt-1",
+        }
+        with mock.patch.object(agent_ensure, "find_agent", return_value=agent), mock.patch.object(
+            agent_ensure.workspace_sync, "sync_many", return_value=report
+        ):
             code, payload = self.run_ensure(args)
         self.assertEqual(code, 1)
         self.assertEqual(payload["error"]["code"], "BLOCKED_WORKSPACE_SYNC")
@@ -413,6 +439,101 @@ class EnsureContextTest(EnsureTestBase):
         self.assertEqual(receipt["context_kind"], "local_session")
 
 
+class EnsureGateTest(EnsureTestBase):
+    def test_repo_gate_na_blocks(self) -> None:
+        args = self.args(apply=True)
+        policy = agent_ensure._role_policy(args, ENSURE)
+        with self.assertRaises(agent_ensure.EnsureError) as caught:
+            agent_ensure._assert_repo_gate(
+                args, policy, {"scope": "NA-REPO-NOT-APPLICABLE", "blockers": []}
+            )
+        self.assertEqual(caught.exception.code, "BLOCKED_STALE_REPO")
+
+    def test_repo_gate_blockers_block(self) -> None:
+        args = self.args(apply=True)
+        policy = agent_ensure._role_policy(args, ENSURE)
+        gate = {
+            "scope": "EXPLICIT",
+            "blockers": [{"code": "BLOCKED_STALE_REPO", "detail": "lstest STALE"}],
+        }
+        with self.assertRaises(agent_ensure.EnsureError) as caught:
+            agent_ensure._assert_repo_gate(args, policy, gate)
+        self.assertEqual(caught.exception.code, "BLOCKED_STALE_REPO")
+        self.assertIn("lstest STALE", str(caught.exception))
+
+    def test_repo_gate_skip_is_not_formal(self) -> None:
+        args = self.args(apply=True)
+        args.skip_repos = True
+        policy = agent_ensure._role_policy(args, ENSURE)
+        with self.assertRaises(agent_ensure.EnsureError) as caught:
+            agent_ensure._assert_repo_gate(
+                args, policy, {"scope": "SKIPPED", "blockers": []}
+            )
+        self.assertEqual(caught.exception.code, "BLOCKED_STALE_REPO")
+
+    def test_capabilities_na_blocks_when_required(self) -> None:
+        policy = {"role": "jinyiwei", "service_capabilities_required": True}
+        with self.assertRaises(agent_ensure.EnsureError) as caught:
+            agent_ensure._assert_capabilities(
+                policy, {"status": "NA-ENDPOINT-NOT-PROVIDED"}
+            )
+        self.assertEqual(caught.exception.code, "BLOCKED_CAPABILITY_UNAVAILABLE")
+
+    def test_capabilities_pass_allows(self) -> None:
+        policy = {"role": "jinyiwei", "service_capabilities_required": True}
+        agent_ensure._assert_capabilities(policy, {"status": "PASS"})
+
+
+class EnsureRuntimeCheckTest(EnsureTestBase):
+    def test_dry_run_does_not_require_runtime(self) -> None:
+        args = self.args(apply=False)
+        result = agent_ensure._record_runtime_check(
+            args, {}, {"runtime_required": True}
+        )
+        self.assertEqual(result["status"], "NA-DRY-RUN")
+
+    def test_valid_receipt_passes(self) -> None:
+        receipt = self.root / "runtime-check.json"
+        write(
+            receipt,
+            json.dumps(
+                {
+                    "ok": True,
+                    "import_checks": "OK",
+                    "pip_check": "OK",
+                    "runtime_version": "runtime-test",
+                }
+            ),
+        )
+        args = self.args(apply=True)
+        args.runtime_check_receipt = str(receipt)
+        result = agent_ensure._record_runtime_check(
+            args, {}, {"runtime_required": True}
+        )
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["runtime_version"], "runtime-test")
+
+    def test_invalid_receipt_blocks(self) -> None:
+        receipt = self.root / "runtime-check.json"
+        write(receipt, json.dumps({"ok": False, "import_checks": "FAILED"}))
+        args = self.args(apply=True)
+        args.runtime_check_receipt = str(receipt)
+        with self.assertRaises(agent_ensure.EnsureError) as caught:
+            agent_ensure._record_runtime_check(
+                args, {}, {"runtime_required": True}
+            )
+        self.assertEqual(caught.exception.code, "BLOCKED_RUNTIME_UNAVAILABLE")
+
+    def test_missing_launcher_blocks(self) -> None:
+        args = self.args(apply=True)
+        args.repos_root = str(self.root / "repos")
+        with self.assertRaises(agent_ensure.EnsureError) as caught:
+            agent_ensure._record_runtime_check(
+                args, {}, {"runtime_required": True}
+            )
+        self.assertEqual(caught.exception.code, "BLOCKED_RUNTIME_UNAVAILABLE")
+
+
 class EnsureReceiptTest(EnsureTestBase):
     def test_receipt_has_required_fields_and_no_secrets(self) -> None:
         stale = {"id": "ag", "name": "test-agent", "instructions": BASE,
@@ -449,8 +570,9 @@ class EnsureReceiptTest(EnsureTestBase):
         self.assertEqual(receipt["l2_sha256"], sha(L2_TEXT))
         self.assertEqual(receipt["l3_sha256"], sha(L3_TEXT))
         self.assertEqual(receipt["runtime_id"], "rt-1")
-        self.assertEqual(receipt["repo_gate"], "SKIPPED")
+        self.assertEqual(receipt["repo_gate"], "EXPLICIT")
         self.assertIn("capabilities", receipt)
+        self.assertIn("runtime_check", receipt)
         self.assertTrue(receipt["readback"]["valid"])
         for marker in ("TIER1", "ARK_RULES", "L2_BASE", "L3_SYSTEM"):
             self.assertTrue(receipt["markers"][marker], marker)
