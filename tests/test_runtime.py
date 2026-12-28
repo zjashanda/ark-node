@@ -164,6 +164,71 @@ class RuntimeContractTests(unittest.TestCase):
             self.assertTrue(result["ok"], result)
             self.assertEqual(result["code"], "OK")
 
+    def _pip_check_fixture(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        requirements = root / "runtime.lock"
+        requirements.write_text("", encoding="ascii")
+        digest = hashlib.sha256(requirements.read_bytes()).hexdigest()
+        manifest = {
+            "runtime_version": "runtime-current",
+            "requirements": {"path": str(requirements), "sha256": digest},
+        }
+        current = {
+            "schema": runtime.SCHEMA_CURRENT,
+            "runtime_version": "runtime-current",
+            "venv_python": sys.executable,
+            "requirements_sha256": digest,
+        }
+        (root / "current.json").write_text(json.dumps(current), encoding="utf-8")
+        return root, manifest, requirements
+
+    def test_check_reports_pip_check_ok(self) -> None:
+        root, manifest, requirements = self._pip_check_fixture()
+        calls: list[list[str]] = []
+
+        def fake_run(python, args, timeout=60.0, cwd=None, env=None):
+            calls.append(list(args))
+            if args == ["--version"]:
+                return 0, "Python 3.10.11", ""
+            return 0, "", ""
+
+        with mock.patch.object(runtime, "_run_python", side_effect=fake_run), mock.patch.dict(
+            os.environ, {"ARK_TTS_REQUIRED": "0"}, clear=False
+        ):
+            result = runtime._check_runtime(root, manifest, str(root), str(requirements))
+        self.assertIn(["-m", "pip", "check"], calls)
+        self.assertEqual(result["pip_check"], "OK")
+        self.assertTrue(result["ok"], result)
+
+    def test_check_reports_pip_check_failed(self) -> None:
+        root, manifest, requirements = self._pip_check_fixture()
+
+        def fake_run(python, args, timeout=60.0, cwd=None, env=None):
+            if args == ["--version"]:
+                return 0, "Python 3.10.11", ""
+            if args == ["-m", "pip", "check"]:
+                return 1, "broken", ""
+            return 0, "", ""
+
+        with mock.patch.object(runtime, "_run_python", side_effect=fake_run), mock.patch.dict(
+            os.environ, {"ARK_TTS_REQUIRED": "0"}, clear=False
+        ):
+            result = runtime._check_runtime(root, manifest, str(root), str(requirements))
+        self.assertEqual(result["pip_check"], "FAILED")
+        self.assertFalse(result["ok"], result)
+
+    def test_check_reports_pip_check_not_checked_when_skipped(self) -> None:
+        root, manifest, requirements = self._pip_check_fixture()
+        with mock.patch.object(
+            runtime, "_run_python", return_value=(0, "Python 3.10.11", "")
+        ), mock.patch.dict(os.environ, {"ARK_TTS_REQUIRED": "0"}, clear=False):
+            result = runtime._check_runtime(
+                root, manifest, str(root), str(requirements), skip_pip=True
+            )
+        self.assertEqual(result["pip_check"], "NA-PIP-NOT-CHECKED")
+
     def _run_check_with_venv_base(self, home_dir, current_python_dir):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

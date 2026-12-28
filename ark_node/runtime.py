@@ -765,6 +765,7 @@ def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements
             "schema": SCHEMA_CHECK, "ok": False, "code": CODE_UNAVAILABLE,
             "runtime_version": manifest.get("runtime_version"),
             "python_version": "NA-PYTHON-NOT-READY", "source": "NA-RUNTIME-NOT-READY",
+            "import_checks": "NA-IMPORT-NOT-CHECKED", "pip_check": "NA-PIP-NOT-CHECKED",
             "blockers": [{"code": CODE_UNAVAILABLE, "detail": "current.json 不存在"}],
         }
     expected_version = str(manifest.get("runtime_version") or "")
@@ -794,10 +795,14 @@ def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements
             blockers.append({"code": CODE_LOCK, "detail": "requirements/runtime.lock SHA-256 不匹配"})
         if current.get("requirements_sha256") and current["requirements_sha256"] != actual_req_sha:
             blockers.append({"code": CODE_LOCK, "detail": "current requirements SHA-256 与锁文件不一致"})
+    pip_check = "NA-PIP-NOT-CHECKED"
     if python.is_file() and not skip_pip:
         rc, out, err = _run_python(python, ["-m", "pip", "check"], timeout=60)
         if rc != 0:
+            pip_check = "FAILED"
             blockers.append({"code": CODE_LOCK, "detail": f"pip check 失败：{util.redact((out or err).strip())[:500]}"})
+        else:
+            pip_check = "OK"
     import_checks = "NA-IMPORT-NOT-CHECKED"
     dependency_checks: dict[str, str] = {}
     if python.is_file():
@@ -868,6 +873,7 @@ def _check_runtime(root: Path, manifest: dict[str, Any], base: str, requirements
         "lock_sha256": current.get("lock_sha256") or "NA-LOCK-SHA256",
         "requirements_sha256": current.get("requirements_sha256") or "NA-REQUIREMENTS-SHA256",
         "import_checks": import_checks,
+        "pip_check": pip_check,
         "dependency_checks": dependency_checks,
         "tts": tts,
         "blockers": blockers,
