@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import tarfile
 import tempfile
 import threading
@@ -151,6 +152,44 @@ class WorkspaceSyncTests(unittest.TestCase):
             self.assertTrue((target / "demo.txt").is_file())
             self.assertEqual((target / ".ark_version").read_text(encoding="utf-8").strip(), "abc123")
             self.assertEqual(result["backup"], "")
+
+
+class RepoBaseOverrideTests(unittest.TestCase):
+    def test_env_repo_base_is_honored_when_not_passed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ,
+            {"ARK_REPO_BASE": "https://example.test/noahsark/candidates/2.9.43/repos"},
+            clear=False,
+        ):
+            report = workspace_sync.sync_many(
+                ["ark-node"], repos_root=Path(tmp) / "repos", apply=False
+            )
+        self.assertEqual(
+            report["repo_base"],
+            "https://example.test/noahsark/candidates/2.9.43/repos",
+        )
+
+    def test_default_repo_base_used_without_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {}, clear=False
+        ):
+            os.environ.pop("ARK_REPO_BASE", None)
+            report = workspace_sync.sync_many(
+                ["ark-node"], repos_root=Path(tmp) / "repos", apply=False
+            )
+        self.assertEqual(report["repo_base"], workspace_sync.DEFAULT_REPO_BASE)
+
+    def test_explicit_repo_base_wins_over_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"ARK_REPO_BASE": "https://example.test/env"}, clear=False
+        ):
+            report = workspace_sync.sync_many(
+                ["ark-node"],
+                repos_root=Path(tmp) / "repos",
+                repo_base="https://example.test/explicit",
+                apply=False,
+            )
+        self.assertEqual(report["repo_base"], "https://example.test/explicit")
 
 
 if __name__ == "__main__":

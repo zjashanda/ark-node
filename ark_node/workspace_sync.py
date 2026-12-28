@@ -368,7 +368,7 @@ def sync_many(
     names: list[str],
     *,
     repos_root: Path,
-    repo_base: str = DEFAULT_REPO_BASE,
+    repo_base: str = "",
     timeout: float = 180.0,
     apply: bool = False,
     force: bool = False,
