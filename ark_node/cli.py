@@ -147,6 +147,7 @@ def build_parser() -> argparse.ArgumentParser:
     upload.add_argument("--knowledge-token", default=None, help="8091 read token; prefer ARK_KNOWLEDGE_TOKEN or --knowledge-token-file")
     upload.add_argument("--knowledge-token-file", default=None, help="0600 file containing the 8091 read token; prefer ARK_KNOWLEDGE_TOKEN_FILE")
     upload.add_argument("--subject-key", default="")
+    upload.add_argument("--group-id", default="", help="显式指定已存在的知识组；用于同组替换/续传")
     upload.add_argument("--agent-id", default="")
     upload.add_argument("--session-id", default="")
     upload.add_argument("--actor-type", default="", choices=["", "agent", "session"])
