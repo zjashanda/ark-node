@@ -1256,6 +1256,24 @@ def build_index_json(cat, items, generated_at, content_commit):
         "workdir": dict(cat["workdir"]),
         "agent_bootstrap": dict(cat.get("agent_bootstrap") or {}),
         "agent_instruction_sync": sync_payload,
+        "tools_manifest": {
+            "schema": "ark.tools.v1",
+            "version": str(cat["version"]),
+            "uri": object_url(cat["oss"], cat["oss"]["prefix"].strip("/") + "/tools/manifest.json"),
+        },
+        "node_bootstrap": {
+            "schema": "ark.node-bootstrap.v1",
+            "version": str(cat["version"]),
+            "windows": {
+                "uri": object_url(cat["oss"], cat["oss"]["prefix"].strip("/") + "/tools/ark-bootstrap.ps1"),
+                "check": "ark-bootstrap.ps1 -Check",
+                "apply": "ark-bootstrap.ps1 -Apply",
+                "note": "zero local Ark/Python dependency; downloads index/tools/repos/runtime from OSS",
+            },
+            "linux": {
+                "status": "planned",
+            },
+        },
         "entry": {
             "markdown": object_url(cat["oss"], cat["oss"]["prefix"].strip("/") + "/index.md"),
             "json": object_url(cat["oss"], cat["oss"]["prefix"].strip("/") + "/index.json"),
@@ -1773,6 +1791,15 @@ def build_index_md(cat, items, generated_at, content_commit):
     add("- 回滚同样只还原这三个文件，不删除任何版本目录。")
     add("- 上传后逐个匿名读取校验，校验值与 manifest.json 不一致即视为发布失败。")
     add("- 服务契约改动必须同时改 services/*.json 与 catalog 条目；双声明漂移会让构建失败。")
+    add()
+    add("## 新节点自举（OSS-first）")
+    add()
+    bootstrap_url = object_url(cat["oss"], cat["oss"]["prefix"].strip("/") + "/tools/ark-bootstrap.ps1")
+    add("- 新 Windows 节点只认 OSS 入口，不使用任何历史自包含 zip。")
+    add("- 固定入口：`%s`。" % bootstrap_url)
+    add("- 只读预览：`powershell -NoProfile -ExecutionPolicy Bypass -File ark-bootstrap.ps1 -Check`；确认后加 `-Apply`。")
+    add("- `-Apply` 才会创建/覆盖工作区；`-Check` 只读，不写文件。脚本会校验 index/tools、同步四仓、解析 runtime.lock 的 requirements.path、建 venv 并跑 `ark-python --check`，最后可选 `ark_node agent ensure`。")
+    add("- `-Check` 的 `missing` 列表用于判断还需拉取什么；缺 `tools_manifest`/`node_bootstrap`、tools 版本不一致、bootstrap SHA 不符或锁损坏一律报 `BLOCKED`，不回退历史 zip。")
     add()
     add("## 智能体初始化与说明同步")
     add()

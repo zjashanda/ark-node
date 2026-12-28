@@ -138,3 +138,45 @@ class ToolsSyncTests(unittest.TestCase):
             workspace_sync.tools_base_from("https://host/noahsark/repos"),
             "https://host/noahsark/tools",
         )
+
+    def test_flat_ark_tools_v1_manifest_install_by_name(self) -> None:
+        """The OSS release manifest is a flat list, not the legacy dict."""
+        payload = b"param([switch]$Check)\nexit 0\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            serving = Path(tmp) / "serving"
+            script = serving / "noahsark" / "tools" / "ark-sync-v1.ps1"
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_bytes(payload)
+            server, base = self._serve(serving)
+            try:
+                manifest = {
+                    "schema": "ark.tools.v1",
+                    "version": "2.9.42",
+                    "tools": [
+                        {
+                            "name": "ark-sync-v1.ps1",
+                            "url": f"{base}/noahsark/tools/ark-sync-v1.ps1",
+                            "bytes": len(payload),
+                            "sha256": _sha(payload),
+                        }
+                    ],
+                }
+                (serving / "tools").mkdir(parents=True, exist_ok=True)
+                (serving / "tools" / "manifest.json").write_text(
+                    json.dumps(manifest), encoding="utf-8"
+                )
+                workspace = Path(tmp) / "ws"
+                report = workspace_sync.sync_tools(
+                    workspace_root=workspace,
+                    tools_base=f"{base}/tools",
+                    timeout=5,
+                    apply=True,
+                )
+                target = workspace / "tools" / "ark-sync-v1.ps1"
+                self.assertTrue(report["ok"], report)
+                self.assertTrue(target.is_file(), report)
+                self.assertEqual(payload, target.read_bytes())
+                self.assertEqual("installed", report["tools"]["ark-sync-v1.ps1"]["action"])
+                self.assertEqual("2.9.42", report["tools"]["ark-sync-v1.ps1"]["version"])
+            finally:
+                server.shutdown()

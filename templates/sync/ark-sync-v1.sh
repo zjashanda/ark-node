@@ -54,7 +54,9 @@ read_json_version() {
   [ -n "$value" ] && echo "$value" || echo unknown
 }
 RUNTIME_VERSION=$(read_json_version "$WS/runtime/current.json")
-LOCK_RUNTIME=$(read_json_version "$WS/runtime.lock.json")
+LOCK_PATH="$WS/runtime/runtime.lock.json"
+[ -f "$LOCK_PATH" ] || LOCK_PATH="$WS/runtime.lock.json"
+LOCK_RUNTIME=$(read_json_version "$LOCK_PATH")
 if [ "$RUNTIME_VERSION" = "unknown" ] || [ "$LOCK_RUNTIME" = "unknown" ]; then
   RUNTIME_LOCK=unknown
 elif [ "$RUNTIME_VERSION" = "$LOCK_RUNTIME" ]; then
@@ -128,6 +130,7 @@ write_receipt() {
     echo "reason=$reason"
     echo "runtime=$RUNTIME_VERSION"
     echo "lock=$RUNTIME_LOCK"
+    echo "lock_path=$LOCK_PATH"
   } > "$tmp"
   if [ -n "$details" ] && [ -f "$details" ]; then
     cat "$details" >> "$tmp"

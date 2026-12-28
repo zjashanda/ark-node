@@ -16,7 +16,7 @@
     "source": "templates/noahsark-index"
   },
   "runtime_lock": {
-    "uri": "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/tools/runtime.lock.json",
+    "uri": "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/runtime/runtime.lock.json",
     "bytes": 1662,
     "sha256": "b84c66879de859473c9dede304707955f0f14859c5818e4e310c5056e10118eb",
     "runtime_version": "runtime-20261217-python3.10.11-r3-tts101-paramiko",
@@ -60,7 +60,7 @@
     "schema": "ark.agent-instruction-sync.v1",
     "status": "available",
     "protocol_version": "v3-contract-1.1",
-    "manifest_uri": "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.21/manifest.json",
+    "manifest_uri": "https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/agent-layers/generic/v1.0.22/manifest.json",
     "enforce": true,
     "preserve_markers": [
       "L1_ROLE",
@@ -98,7 +98,7 @@
       },
       "service_capabilities": {"storage_path": "/storage/v1/capabilities", "knowledge_path": "/v1/capabilities", "required_protocol": "2.0.0"},
       "receipt_schema": "ark.agent-onboarding.v1",
-      "block_codes": ["BLOCKED_ENSURE_CONTRACT_MISSING", "BLOCKED_AGENT_NOT_FOUND", "BLOCKED_AGENT_STANDARD", "BLOCKED_AGENT_SYNC", "BLOCKED_AGENT_READBACK", "BLOCKED_RUNTIME_MISMATCH", "BLOCKED_STALE_REPO", "BLOCKED_CAPABILITY_UNAVAILABLE", "BLOCKED_RECEIPT_INCOMPLETE"]
+      "block_codes": ["BLOCKED_ENSURE_CONTRACT_MISSING", "BLOCKED_AGENT_NOT_FOUND", "BLOCKED_APPROVAL_REQUIRED", "BLOCKED_CONTEXT_MISSING", "BLOCKED_AGENT_STANDARD", "BLOCKED_AGENT_SYNC", "BLOCKED_AGENT_READBACK", "BLOCKED_RUNTIME_MISMATCH", "BLOCKED_RUNTIME_UNAVAILABLE", "BLOCKED_STALE_REPO", "BLOCKED_WORKSPACE_SYNC", "BLOCKED_CAPABILITY_UNAVAILABLE", "BLOCKED_SERVICE_UNREACHABLE", "BLOCKED_NETWORK_NOT_TRUSTED", "BLOCKED_RECEIPT_INCOMPLETE"]
     }
   },
   "regions": [
@@ -624,11 +624,11 @@
         "requires": [
           "runtime.identify"
         ],
-        "detail": "节点专属 Agent（六部/锦衣卫）需要先展示 runtime、模型、并发、角色、图标与权限预览并确认；运行中的 Run 保持 pinned，不中途换模型。**创建后必须注入服务地址块**：执行 scripts/ops/inject_agent_endpoints.py --agent <名称>，并回读确认指令含 8090/8091/8093 固定入口；地址只写平台指令，不写公共索引。",
+        "detail": "节点专属 Agent（六部/锦衣卫）需要先展示 runtime、模型、并发、角色、图标与权限预览并确认；运行中的 Run 保持 pinned，不中途换模型。创建后不得手写 instructions/description；服务地址块由 OSS-first bootstrap 后的 `ark_node agent ensure` 渲染并回读。历史 `inject_agent_endpoints.py` 仅作旧回执参考，不再作为新节点步骤。",
         "commands": [
           "展示 agent 创建/绑定预览 → 确认后执行",
-          "python3 scripts/ops/inject_agent_endpoints.py --agent <名称>",
-          "回读 agent 指令：确认含 ARK_ENDPOINTS 与 8090/8091/8093 地址"
+          "节点先执行 ark-bootstrap.ps1 -Check → -Apply；环境 PASS 后再执行 agent ensure",
+          "回读 agent 指令：确认含 ARK_ENDPOINTS、8090/8091/8093 地址和 TIER1/ARK_RULES/L2_BASE/L3_SYSTEM"
         ],
         "acceptance": [
           "ACCEPT_AGENT_BOUND",
@@ -646,26 +646,37 @@
       {
         "id": "agent.ensure",
         "scope": "agent",
-        "title": "创建锦衣卫智能体并接入体系（唯一方式：运行 ensure 命令，禁止手写说明）",
+        "title": "新节点自举并接入体系（唯一入口：OSS ark-bootstrap.ps1，禁止手写说明）",
         "automation": "confirm",
         "requires": [
           "runtime.identify",
           "node.agent.bind"
         ],
-        "detail": "创建/接入锦衣卫智能体只有一种正确方式：运行 ark-node agent ensure（幂等 find_or_create）。禁止用平台 UI 或 multica agent create/update 手写 instructions/description——手写产物不含规范标记块和层 SHA，会被 agent-sync 判为未接入。开工默认动作（强制，见步骤①）：首次、体系版本升级后、以及每次执行任务前，必须先在节点同步体系环境——确保普通节点工作区 repos（ark-node/lstest/burner/usb-tree）与当前 index pin 一致，缺失或落后则从 OSS 拉齐（ark-repo-sync.ps1，纯 PowerShell 无需 python；或 ark-node tarball/bundle）；普通节点不同步 ark-kb，知识查询只走 8091；环境与版本未对齐不得开始任务。环境就绪后再 agent ensure 拉取 index 契约和 agent-layers，渲染 TIER1/ARK_RULES/L2_BASE/L3_SYSTEM 规范块，create-or-update 平台 Agent，回读并写 ark.agent-onboarding.v1 回执。",
+        "detail": "新节点、体系版本升级和每次任务前的环境自举只有一条 OSS-first 链路：从 OSS 下载 noahsark/tools/ark-bootstrap.ps1，先 -Check 再 -Apply。禁止使用历史 self-onboard-win.zip，禁止依赖本机预装 python，禁止手工写 instructions/description。bootstrap 会创建工作区、校验 index/tools、同步 ark-node/lstest/burner/usb-tree 四仓、解析 runtime.lock 的 requirements.path、建立统一 venv 并运行 ark-python --check；环境 PASS 后再运行 ark_node agent ensure 拉取 index 契约和 agent-layers，渲染 TIER1/ARK_RULES/L2_BASE/L3_SYSTEM，create-or-update 平台 Agent，回读并写 ark.agent-onboarding.v1 回执。普通节点不同步 ark-kb，知识查询只走 8091；环境与版本未对齐不得开始任务。",
         "commands": [
-          "开工同步体系环境（强制；首次/体系版本升级后/每次任务前）：在节点运行 ark-repo-sync.ps1，从 OSS noahsark/repos/ 拉 ark-node/lstest/burner/usb-tree 的 .bundle 或 tarball，按对应版本 bundles.json 的 sha256 校验；纯 PowerShell，无需 python；使普通节点工作区 repos 与当前 index pin 一致；普通节点不同步 ark-kb；缺失或落后不得开始任务",
-          "取工具（节点未装 ark-node 2.9.26+ 时）：从 OSS noahsark/repos/ark-node/ 下载与当前 index 的 git.ark-node pin 一致的 ark-node tarball（ark-node-<commit>.tar.gz），按对应版本 bundles.json 记录的 sha256 校验后解压进入目录",
-          "运行（唯一正确做法）：python -m ark_node agent ensure --workspace-id <ws> --agent-name <名> --role jinyiwei --node <node> --runtime-id <rt> --index-uri https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/index.json --apply --create（已存在则去掉 --create）；节点无 python 时用 OSS 自包含包 self-onboard-win.zip 内的 python 运行",
-          "回执/对齐校验：ark.agent-onboarding.v1 status=COMPLETE；markers 全 true、ruleset 与 index 版本一致、layer 版本一致、L2/L3 SHA 回读一致、repo_gate 非 STALE；任一未对齐不得开始任务"
+          "只读预览（强制先跑，不写文件）：irm https://listenai-test-internal-2.oss-cn-beijing.aliyuncs.com/noahsark/tools/ark-bootstrap.ps1 -OutFile $env:TEMP\\ark-bootstrap.ps1；powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\\ark-bootstrap.ps1 -Check -Workspace D:\\zhsh\\workspace；确认 receipt 的 missing 列表",
+          "执行自举（确认后）：powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\\ark-bootstrap.ps1 -Apply -Workspace D:\\zhsh\\workspace；只做节点环境时加 -NodeOnly",
+          "接入平台 Agent（环境 PASS 后）：同一条命令加 -WorkspaceId <ws> -AgentId <id> -Role jinyiwei -Node <node> -Runtime <rt>；已存在不加 -CreateAgent；禁止再手工调用 multica agent update 写说明",
+          "回执/对齐校验：bootstrap-receipt.json status=COMPLETE；runtime.status=PASS；agent_ensure.status=COMPLETE；markers 全 true、ruleset 与 index 版本一致、layer 版本一致、L2/L3 SHA 回读一致、repo_gate 非 STALE；任一未对齐不得开始任务"
         ],
         "acceptance": [
+          "ACCEPT_NODE_BOOTSTRAP",
           "ACCEPT_AGENT_STANDARD",
           "ACCEPT_AGENT_SYNC",
           "ACCEPT_AGENT_READBACK",
           "ACCEPT_ONBOARDING_RECEIPT"
         ],
         "block_codes": [
+          "BLOCKED_OSS_UNAVAILABLE",
+          "BLOCKED_OSS_METADATA_INCOMPLETE",
+          "BLOCKED_BOOTSTRAP_STALE",
+          "BLOCKED_BOOTSTRAP_UNPUBLISHED",
+          "BLOCKED_RUNTIME_LOCK",
+          "BLOCKED_RUNTIME_UNAVAILABLE",
+          "BLOCKED_WORKSPACE_SYNC",
+          "BLOCKED_SERVICE_UNREACHABLE",
+          "BLOCKED_NETWORK_NOT_TRUSTED",
+          "BLOCKED_CONTEXT_MISSING",
           "BLOCKED_ENSURE_CONTRACT_MISSING",
           "BLOCKED_AGENT_NOT_FOUND",
           "BLOCKED_AGENT_STANDARD",
@@ -938,6 +949,11 @@
         "id": "ACCEPT_AGENT_BOUND",
         "title": "节点专属 Agent",
         "rule": "角色、图标、模型、并发已确认并绑定到该节点 runtime。"
+      },
+      {
+        "id": "ACCEPT_NODE_BOOTSTRAP",
+        "title": "OSS-first 节点自举",
+        "rule": "index 含 tools_manifest/node_bootstrap；tools manifest 版本与 index 一致且含 ark-bootstrap.ps1 的 bytes/sha256；bootstrap-receipt.json 的 status=COMPLETE、self.status=OK、repos 四仓 pin 对齐、runtime.status=PASS。"
       },
       {
         "id": "ACCEPT_AGENT_STANDARD",
@@ -1229,6 +1245,18 @@
         "action": "重新识别 runtime 并回读绑定关系。"
       },
       {
+        "code": "BLOCKED_RUNTIME_UNAVAILABLE",
+        "area": "runtime",
+        "meaning": "统一运行时入口缺失，或 ark-python --check 未返回 ok/import_checks=OK/pip_check=OK",
+        "action": "按 OSS runtime lock 重建 venv 并复跑 ark-python --check；不得回退系统 Python。"
+      },
+      {
+        "code": "BLOCKED_CONTEXT_MISSING",
+        "area": "agent",
+        "meaning": "agent ensure 缺少 workspace_id、agent_id/agent_name 或必需上下文",
+        "action": "补齐平台上下文；仅做节点环境时使用 -NodeOnly，不得伪造 Agent 身份。"
+      },
+      {
         "code": "BLOCKED_STALE_REPO",
         "area": "git",
         "meaning": "节点必要仓库未对齐当前 index pin 或工作树不干净",
@@ -1239,6 +1267,54 @@
         "area": "capability",
         "meaning": "节点所需服务 capabilities 不可达或协议不匹配",
         "action": "停止任务，核对服务端点、协议版本和节点网络。"
+      },
+      {
+        "code": "BLOCKED_OSS_UNAVAILABLE",
+        "area": "bootstrap",
+        "meaning": "OSS index/tools/repo/runtime 对象不可达",
+        "action": "先验证 OSS 域名与网络；不得改回历史 zip 或本机 Python 自举。"
+      },
+      {
+        "code": "BLOCKED_OSS_METADATA_INCOMPLETE",
+        "area": "bootstrap",
+        "meaning": "index 缺少 tools_manifest/node_bootstrap，或 tools 版本/条目/bytes/sha256 不完整",
+        "action": "发布完整 2.9.43+ index 与 tools manifest 后再试。"
+      },
+      {
+        "code": "BLOCKED_BOOTSTRAP_STALE",
+        "area": "bootstrap",
+        "meaning": "正在运行的 ark-bootstrap.ps1 与 tools manifest 的 bytes/sha256 不一致",
+        "action": "重新从 index 声明的 OSS 地址下载 bootstrap；不得使用缓存旧脚本。"
+      },
+      {
+        "code": "BLOCKED_BOOTSTRAP_UNPUBLISHED",
+        "area": "bootstrap",
+        "meaning": "tools manifest 未发布 ark-bootstrap.ps1，或管道执行无法自校验",
+        "action": "先发布 bootstrap 工具并落盘执行；不得用 irm | iex。"
+      },
+      {
+        "code": "BLOCKED_RUNTIME_LOCK",
+        "area": "bootstrap",
+        "meaning": "runtime lock 缺失、schema 错误、requirements 路径/bytes/sha256 不一致",
+        "action": "修 runtime lock 与 requirements 发布链；不得跳过校验建 venv。"
+      },
+      {
+        "code": "BLOCKED_WORKSPACE_SYNC",
+        "area": "bootstrap",
+        "meaning": "ark-sync 拉取四仓/tools/runtime lock 失败或同步后 pin 不一致",
+        "action": "按 ark-sync receipt 修 OSS 包或本地权限；保留任务目录不动。"
+      },
+      {
+        "code": "BLOCKED_SERVICE_UNREACHABLE",
+        "area": "bootstrap",
+        "meaning": "OSS 可达但 8090/8091 在当前网段不可达",
+        "action": "先完成 -NodeOnly 节点自举；完整 agent ensure 需网络/VPN 或服务路由确认。"
+      },
+      {
+        "code": "BLOCKED_NETWORK_NOT_TRUSTED",
+        "area": "bootstrap",
+        "meaning": "当前网段不在受信 LAN 列表，服务拒绝上传/写入",
+        "action": "换到受信网段或由管理员明确放行；不得静默加入默认列表。"
       },
       {
         "code": "BLOCKED_APPROVAL_REQUIRED",

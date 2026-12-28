@@ -71,7 +71,7 @@ function Download-File([string]$Url, [string]$Dest) {
     $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
     if ($curl) {
         & $curl.Source -fsSL --retry 3 -o $Dest $Url
-        if ($LASTEXITCODE -ne 0) { throw ("curl exit " + $LASTEXITCODE) }
+        if ($LASTEXITCODE -ne 0) { throw ("curl exit " + $LASTEXITCODE + " url=" + $Url) }
         return
     }
     Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Dest
@@ -118,6 +118,7 @@ function Write-Receipt([string]$Path, [string]$Status, [string]$PlanSha, [string
         "reason=$Reason"
         "runtime=$runtimeVersion"
         "lock=$runtimeLock"
+        "lock_path=$runtimeLockPath"
     )
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
     Set-Content -LiteralPath $Path -Value $lines -Encoding UTF8
@@ -166,7 +167,11 @@ function Read-JsonRuntimeVersion([string]$Path) {
     return "unknown"
 }
 $runtimeVersion = Read-JsonRuntimeVersion (Join-Path $workspace "runtime/current.json")
-$lockRuntimeVersion = Read-JsonRuntimeVersion (Join-Path $workspace "runtime.lock.json")
+$runtimeLockPath = Join-Path $workspace 'runtime/runtime.lock.json'
+if (-not (Test-Path -LiteralPath $runtimeLockPath -PathType Leaf)) {
+    $runtimeLockPath = Join-Path $workspace 'runtime.lock.json'
+}
+$lockRuntimeVersion = Read-JsonRuntimeVersion $runtimeLockPath
 if ($runtimeVersion -eq "unknown" -or $lockRuntimeVersion -eq "unknown") {
     $runtimeLock = "unknown"
 } elseif ($runtimeVersion -eq $lockRuntimeVersion) {

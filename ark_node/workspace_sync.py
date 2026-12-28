@@ -483,6 +483,37 @@ def _platform_entries(tool_entry: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _iter_tool_entries(manifest: dict[str, Any]) -> list[tuple[str, dict[str, Any], bool]]:
+    """Return ``(name, entry, flat)`` for every installable tool.
+
+    Two published shapes are supported:
+
+    * ``ark.tools-manifest.v1``: ``tools`` is an object keyed by tool name and
+      each value is a platform map (``win-x64`` / ``linux-x64``).
+    * ``ark.tools.v1``: ``tools`` is a flat list with ``name``, ``url``,
+      ``bytes`` and ``sha256``.  This is the shape emitted by the Cradle
+      release framework and consumed by the zero-install node bootstrap.
+    """
+    raw = manifest.get("tools")
+    entries: list[tuple[str, dict[str, Any], bool]] = []
+    if isinstance(raw, dict):
+        for name, tool_entry in raw.items():
+            if not isinstance(tool_entry, dict):
+                continue
+            entry = _platform_entries(tool_entry)
+            if entry is not None:
+                entries.append((str(name), entry, False))
+        return entries
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            if name:
+                entries.append((name, item, True))
+    return entries
+
+
 def sync_tools(
     *,
     workspace_root: Path,
@@ -509,34 +540,39 @@ def sync_tools(
         report.update({"code": exc.code, "detail": exc.detail})
         return report
     object_base = str(manifest.get("oss_object_base") or "").rstrip("/")
-    if not object_base:
-        report.update({"code": "BLOCKED_OSS_METADATA_INCOMPLETE", "detail": "tools manifest 缺少 oss_object_base"})
-        return report
-    tools = manifest.get("tools") if isinstance(manifest.get("tools"), dict) else {}
-    if not tools:
+    entries = _iter_tool_entries(manifest)
+    if not entries:
         report.update({"code": "BLOCKED_OSS_METADATA_INCOMPLETE", "detail": "tools manifest 没有 tools 条目"})
         return report
 
     ok = True
-    for name, tool_entry in tools.items():
-        if not isinstance(tool_entry, dict):
-            continue
-        entry = _platform_entries(tool_entry)
+    for name, entry, flat in entries:
         item: dict[str, Any] = {"name": name, "ok": False, "action": "check"}
         report["tools"][str(name)] = item
-        if entry is None:
-            item.update({"code": "SKIP_PLATFORM_UNSUPPORTED", "detail": f"manifest 未提供 {_tools_platform_key()}"})
-            continue
         if str(entry.get("status") or "").upper() == "PENDING":
             item.update({"code": "SKIP_PENDING", "detail": "manifest 标记 PENDING"})
             continue
-        rel = str(entry.get("local_path") or "").strip()
+        if flat:
+            # ``ark.tools.v1`` entries usually carry only ``name`` + ``url``.
+            # Installing by name preserves the tools/<name> layout expected by
+            # the sync engine and by the node bootstrap.
+            rel = str(entry.get("local_path") or name).strip()
+        else:
+            rel = str(entry.get("local_path") or "").strip()
         oss_key = str(entry.get("oss_key") or "").strip()
+        direct_url = str(entry.get("url") or entry.get("uri") or "").strip()
         expected_sha = str(entry.get("sha256") or "").strip().lower()
         expected_bytes = int(entry.get("bytes") or 0)
-        item.update({"version": entry.get("version"), "sha256": expected_sha, "bytes": expected_bytes})
-        if not rel or not oss_key or not expected_sha or expected_bytes <= 0:
-            item.update({"code": "BLOCKED_OSS_METADATA_INCOMPLETE", "detail": "条目缺少 local_path/oss_key/sha256/bytes"})
+        item.update({
+            "version": entry.get("version") or manifest.get("version"),
+            "sha256": expected_sha,
+            "bytes": expected_bytes,
+        })
+        if not rel or (not direct_url and not (object_base and oss_key)) or not expected_sha or expected_bytes <= 0:
+            item.update({
+                "code": "BLOCKED_OSS_METADATA_INCOMPLETE",
+                "detail": "条目缺少 local_path/url(或 oss_key)/sha256/bytes",
+            })
             ok = False
             continue
         target = (root / rel).expanduser()
@@ -555,7 +591,7 @@ def sync_tools(
         if not apply:
             item.update({"ok": True, "action": "update-required", "code": "OK"})
             continue
-        url = f"{object_base}/{oss_key.lstrip('/')}"
+        url = direct_url or f"{object_base}/{oss_key.lstrip('/')}"
         temp = target.with_name(target.name + ".new")
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
