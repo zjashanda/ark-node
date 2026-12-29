@@ -326,11 +326,31 @@ class RenderTest(unittest.TestCase):
         self.assertIn("<!-- ARK_ENDPOINTS:BEGIN -->", rendered)
         self.assertIn("ruleset 2.9.1", rendered)
         self.assertNotIn("old l2", rendered)
-        self.assertEqual(meta["preserved_kind"], "OUTSIDE_ARK_RULES")
+        self.assertEqual(meta["preserved_kind"], "MIGRATED_TIER1")
+        self.assertIn("<!-- TIER1:BEGIN -->", rendered)
+        self.assertIn("<!-- TIER1:END -->", rendered)
+        tier1 = agent_sync.extract_block(rendered, "TIER1") or ""
+        tier1_body = tier1[
+            len("<!-- TIER1:BEGIN -->\n") : -len("<!-- TIER1:END -->")
+        ]
         self.assertEqual(
-            agent_sync.preserved_region(rendered)[1],
+            tier1_body,
             agent_sync.preserved_region(LEGACY)[1],
         )
+
+    def test_legacy_platform_tier1_migration_is_idempotent(self) -> None:
+        kwargs = dict(
+            version="2.9.1",
+            l2="# L2 new\n",
+            l3="# L3 new\n",
+            l2_sha256="a" * 64,
+            l3_sha256="b" * 64,
+        )
+        first, first_meta = agent_sync.render_instructions(LEGACY, **kwargs)
+        second, second_meta = agent_sync.render_instructions(first, **kwargs)
+        self.assertEqual(first, second)
+        self.assertTrue(first_meta["legacy_tier1_migrated"])
+        self.assertNotIn("legacy_tier1_migrated", second_meta)
 
     def test_adopt_existing_wraps_whole_text(self) -> None:
         rendered, meta = agent_sync.render_instructions(

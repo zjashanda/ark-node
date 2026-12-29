@@ -560,6 +560,32 @@ def render_instructions(
     preserved_kind, preserved = preserved_region(current)
     if preserved is None:
         raise SyncError("UNSUPPORTED_AGENT_TEMPLATE", "failed to build preserved region", stage="template")
+
+    # Older platform instructions keep the agent-owned role, ARK_LOCAL and
+    # ARK_ENDPOINTS outside ARK_RULES, without a TIER1 wrapper.  The current
+    # ensure contract requires TIER1, while those bytes still belong to the
+    # agent and must remain unchanged.  Move the whole outside region into a
+    # TIER1 block before replacing ARK_RULES.  This is a marker migration, not
+    # a rewrite of the preserved content.
+    if preserved_kind == "OUTSIDE_ARK_RULES":
+        ark_match = ARK_RE.search(current)
+        if not ark_match:
+            raise SyncError(
+                "UNSUPPORTED_AGENT_TEMPLATE",
+                "failed to locate ARK_RULES while migrating legacy TIER1",
+                stage="template",
+            )
+        outside = current[: ark_match.start()] + current[ark_match.end() :]
+        ark_block = ark_match.group(0)
+        tier1 = "<!-- TIER1:BEGIN -->\n" + outside
+        if not outside.endswith("\n"):
+            tier1 += "\n"
+        tier1 += "<!-- TIER1:END -->"
+        current = tier1 + "\n\n" + ark_block + "\n"
+        preserved_kind = "MIGRATED_TIER1"
+        preserved = extract_block(current, "TIER1")
+        legacy_meta["legacy_tier1_migrated"] = True
+
     visible_preserved = preserved
     if preserved_kind == "TIER1":
         visible_preserved = re.sub(
