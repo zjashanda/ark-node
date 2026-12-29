@@ -797,7 +797,7 @@ def repo_gate(
         item: dict[str, Any] = {"pin": pin, "path": str(path), "before": None, "status": "missing"}
         package_stamp = ""
         try:
-            package_stamp = (path / ".ark_version").read_text(encoding="utf-8").strip()
+            package_stamp = (path / ".ark_version").read_text(encoding="utf-8-sig").strip()
         except OSError:
             package_stamp = ""
         if package_stamp:

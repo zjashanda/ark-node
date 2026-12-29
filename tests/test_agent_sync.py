@@ -476,6 +476,16 @@ class RepoGateTest(unittest.TestCase):
         gate = agent_sync.repo_gate(index, self.repos, required=["ark-kb"])
         self.assertEqual(gate["repos"]["ark-kb"]["status"], "missing")
 
+    def test_repo_package_stamp_with_utf8_bom_is_aligned(self) -> None:
+        head = self.make_repo("ark-kb")
+        (self.repos / "ark-kb" / ".ark_version").write_text(
+            f"{head} 2.9.43\n", encoding="utf-8-sig"
+        )
+        index = {"items": [{"id": "git.ark-kb", "kind": "git", "source_commit": head}]}
+        gate = agent_sync.repo_gate(index, self.repos, required=["ark-kb"])
+        self.assertEqual(gate["repos"]["ark-kb"]["status"], "OK")
+        self.assertEqual(gate["blockers"], [])
+
 
 class PlatformSyncTest(unittest.TestCase):
     def setUp(self) -> None:
