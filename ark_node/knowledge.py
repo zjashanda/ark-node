@@ -29,8 +29,10 @@ MIN_CLIENT_VERSION = "2.0.0"
 CONTRACT_VERSION = "2.0.0"
 CLIENT_VERSION = "2.0.0"
 VENDORED_UPLOADER_FILENAME = "_upload_lstest_patch.py"
-VENDORED_UPLOADER_SHA256 = "ebe17cc95d8bcaf55c6301ab13087b1e9fc43bffe25c640c20d6c51e06e20ae8"
+VENDORED_UPLOADER_SHA256 = "37a70e5683c4c72e861850f31370c2f7e56c759411ffdde495a3eb1b34099c99"
 VENDORED_UPLOADER_SOURCE = "ark-node@vendored-from-lstest-2026-12-17"
+VENDORED_COLLECT_FILENAME = "knowledge_collect.py"
+VENDORED_COLLECT_SHA256 = "9aac8d0f7049817f4c2a6be4860e4f51b831a0a02e265f6214a5e026a493dadb"
 DEFAULT_STORAGE_API = os.environ.get("ARK_STORAGE_API", "http://10.11.63.24:8090")
 DEFAULT_KNOWLEDGE_API = os.environ.get("ARK_KNOWLEDGE_API", "http://10.11.63.42:8091")
 
@@ -178,6 +180,30 @@ def _raw_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _verify_collector(uploader_path: Path) -> Path:
+    """The uploader imports the shared collector as a sibling module; pin it too.
+
+    The collector holds the inventory hash and the upload identity, so an
+    unverified copy would let a tampered collector forge dedup/identity.
+    """
+    collector = uploader_path.resolve().with_name(VENDORED_COLLECT_FILENAME)
+    if not collector.is_file():
+        raise KnowledgeError(
+            "BLOCKED_LSTEST_UPLOADER_UNAVAILABLE",
+            f"上传器同级缺少共享收集器 {VENDORED_COLLECT_FILENAME}：{collector}",
+            "preflight",
+        )
+    actual = _uploader_sha256(collector)
+    if actual != VENDORED_COLLECT_SHA256:
+        raise KnowledgeError(
+            "BLOCKED_LSTEST_UPLOADER_INTEGRITY",
+            f"共享收集器指纹不符：expected={VENDORED_COLLECT_SHA256} actual={actual}",
+            "preflight",
+            {"source": VENDORED_UPLOADER_SOURCE, "file": VENDORED_COLLECT_FILENAME},
+        )
+    return collector
+
+
 def _bundled_uploader() -> Optional[Path]:
     """返回随 ark-node 包发布的唯一上传器，并校验内容指纹。"""
     path = Path(__file__).resolve().with_name(VENDORED_UPLOADER_FILENAME)
@@ -191,6 +217,7 @@ def _bundled_uploader() -> Optional[Path]:
             "preflight",
             {"source": VENDORED_UPLOADER_SOURCE},
         )
+    _verify_collector(path)
     return path
 
 
@@ -204,6 +231,7 @@ def _find_uploader() -> Path:
                 f"ARK_LSTEST_UPLOADER 指向的文件不存在：{path}",
                 "preflight",
             )
+        _verify_collector(path)
         return path.resolve()
     bundled = _bundled_uploader()
     if bundled is not None:
@@ -228,6 +256,7 @@ def _find_uploader() -> Path:
     candidates.extend([Path.cwd() / "scripts" / "upload_lstest_patch.py", Path.cwd() / "repos" / "lstest" / "scripts" / "upload_lstest_patch.py"])
     for candidate in candidates:
         if candidate.is_file():
+            _verify_collector(candidate)
             return candidate.resolve()
     raise KnowledgeError(
         "BLOCKED_LSTEST_UPLOADER_UNAVAILABLE",
@@ -752,6 +781,38 @@ def _is_contract_stale(detail: str) -> bool:
     )
 
 
+def _receipt_links(receipt: dict[str, Any]) -> dict[str, Any]:
+    """Machine-readable receipt chain: provenance -> inventory -> batch."""
+    return {
+        "group_id": str(receipt.get("group_id") or ""),
+        "batch_id": str(receipt.get("batch_id") or ""),
+        "snapshot_id": str(receipt.get("snapshot_id") or ""),
+        "version": str(receipt.get("version") or ""),
+        "inventory_sha256": str(receipt.get("inventory_sha256") or ""),
+        "source_links": receipt.get("source_links") or [],
+        "provenance": receipt.get("provenance") or {},
+    }
+
+
+def _link_job_to_receipt(receipt: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
+    """Join the upload receipt to the extraction job and verify they agree."""
+    job_data = job.get("job") if isinstance(job.get("job"), dict) else {}
+    links = _receipt_links(receipt)
+    job_batch = str(job_data.get("batch_id") or "").strip()
+    receipt_batch = links["batch_id"]
+    mismatch = bool(job_batch and receipt_batch and job_batch != receipt_batch)
+    return {
+        "linked": bool(job.get("ok")) and not mismatch,
+        "batch_id": receipt_batch,
+        "job_batch_id": job_batch or "",
+        "extraction_job_id": str(job_data.get("job_id") or ""),
+        "inventory_sha256": links["inventory_sha256"],
+        "version": links["version"],
+        "group_id": links["group_id"],
+        "source_links": links["source_links"],
+    }
+
+
 def upload(args: argparse.Namespace) -> dict[str, Any]:
     """执行一次 batch/seal 上传，并回读 job；返回机器可读回执。"""
     topic, subject_key = _validate_upload_identity(args)
@@ -777,6 +838,7 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
                 {"client_freshness": client_freshness},
             )
     root = Path(getattr(args, "root", ".")).expanduser().resolve()
+    recursive = bool(getattr(args, "recursive", False))
     file_paths = _resolve_upload_paths(root, list(getattr(args, "files", None) or []))
     lstest_gate = _preflight_execution_evidence(args, file_paths)
     _reject_registered_tools(root, file_paths, getattr(args, "source_kind", ""))
@@ -830,6 +892,7 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         ("--checks", checks), ("--log-sample", getattr(args, "log_sample", "") or ""),
         ("--log-sample-note", getattr(args, "log_sample_note", "") or ""), ("--source-ref", getattr(args, "source_ref", "") or ""),
         ("--skill-name", getattr(args, "skill_name", "") or ""), ("--root", str(root)),
+        ("--max-retries", getattr(args, "max_retries", "")),
     ]
     token = str(getattr(args, "token", "") or os.environ.get("ARK_STORAGE_TOKEN") or "").strip()
     if token:
@@ -842,6 +905,12 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         cmd.extend([flag, str(value)])
     for item in files:
         cmd.extend(["--file", item])
+    if recursive:
+        cmd.append("--recursive")
+        for item in getattr(args, "include_subtrees", None) or []:
+            cmd.extend(["--include-subtree", str(item)])
+        for item in getattr(args, "excludes", None) or []:
+            cmd.extend(["--exclude", str(item)])
     if getattr(args, "dry_run", False):
         cmd.append("--dry-run")
     if out_path is not None and not getattr(args, "dry_run", False):
@@ -888,6 +957,11 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         "session_state": session_state,
         **{key: receipt.get(key) for key in ("group_id", "group_key", "workspace", "task_id", "topic", "node_scope", "batch_id", "trace_id", "snapshot_id", "snapshot_sha256", "file_count", "total_bytes", "changes", "blobs", "manifest")},
     }
+    result["upload_receipt"] = _receipt_links(receipt)
+    result["inventory_sha256"] = result["upload_receipt"]["inventory_sha256"]
+    result["knowledge_version"] = result["upload_receipt"]["version"]
+    result["source_links"] = result["upload_receipt"]["source_links"]
+    result["provenance"] = result["upload_receipt"]["provenance"]
     if dry_run:
         result["state"] = "DRY_RUN"
         result["upload_state"] = "DRY_RUN"
@@ -911,6 +985,7 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
     result["job_state"] = job.get("status")
     result["extraction_state"] = job.get("status")
     result["extraction_ok"] = bool(job.get("ok"))
+    result["receipt_job_link"] = _link_job_to_receipt(receipt, job)
     result["knowledge_auth"] = {
         "token_present": bool(knowledge_token),
         "mode": "token" if knowledge_token else "anonymous",
@@ -934,6 +1009,14 @@ def upload(args: argparse.Namespace) -> dict[str, Any]:
         else:
             result["code"] = "EXTRACTION_JOB_NOT_FOUND"
         result["message_zh"] = "文件已上传并封存，但 8091 未找到 extraction job；不能宣称已进入提炼。"
+    elif not result["receipt_job_link"]["linked"]:
+        result["state"] = "PARTIAL"
+        result["complete"] = False
+        result["blocking_stage"] = "extraction_job_link"
+        result["code"] = "EXTRACTION_JOB_BATCH_MISMATCH"
+        result["message_zh"] = (
+            "8091 返回的 extraction job 与上传回执的 batch 不一致；不能把提炼任务记到别的批次上。"
+        )
     else:
         result["state"] = "QUEUED"
         result["complete"] = True

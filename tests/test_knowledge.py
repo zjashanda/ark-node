@@ -350,6 +350,62 @@ class UploadPreflightTests(unittest.TestCase):
         self.assertEqual(caught.exception.stage, "preflight")
 
 
+class CollectorFingerprintTests(unittest.TestCase):
+    def test_missing_collector_sibling_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            uploader_path = Path(tmp) / knowledge.VENDORED_UPLOADER_FILENAME
+            uploader_path.write_text("# stub\n", encoding="utf-8")
+            with self.assertRaises(knowledge.KnowledgeError) as caught:
+                knowledge._verify_collector(uploader_path)
+        self.assertEqual(caught.exception.code, "BLOCKED_LSTEST_UPLOADER_UNAVAILABLE")
+
+    def test_collector_hash_mismatch_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            uploader_path = Path(tmp) / knowledge.VENDORED_UPLOADER_FILENAME
+            uploader_path.write_text("# stub\n", encoding="utf-8")
+            collector = Path(tmp) / knowledge.VENDORED_COLLECT_FILENAME
+            collector.write_text("# stub\n", encoding="utf-8")
+            with mock.patch.object(knowledge, "VENDORED_COLLECT_SHA256", "0" * 64):
+                with self.assertRaises(knowledge.KnowledgeError) as caught:
+                    knowledge._verify_collector(uploader_path)
+        self.assertEqual(caught.exception.code, "BLOCKED_LSTEST_UPLOADER_INTEGRITY")
+
+    def test_bundled_collector_matches_pinned_fingerprint(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            uploader_path = knowledge._find_uploader()
+        collector = uploader_path.with_name(knowledge.VENDORED_COLLECT_FILENAME)
+        self.assertEqual(knowledge._uploader_sha256(collector), knowledge.VENDORED_COLLECT_SHA256)
+
+
+class ReceiptChainTests(unittest.TestCase):
+    def test_receipt_links_expose_inventory_version_and_source_links(self) -> None:
+        receipt = {
+            "group_id": "g-1", "batch_id": "b-1", "snapshot_id": "s-1",
+            "version": "2.9.44", "inventory_sha256": "i" * 64,
+            "source_links": [{"source": "repo/x", "knowledge": "g-1:k", "evidence": "m"}],
+            "provenance": {"collector": {"mode": "recursive-root"}},
+        }
+        links = knowledge._receipt_links(receipt)
+        self.assertEqual(links["inventory_sha256"], "i" * 64)
+        self.assertEqual(links["version"], "2.9.44")
+        self.assertEqual(links["source_links"], receipt["source_links"])
+        self.assertEqual(links["provenance"], receipt["provenance"])
+
+    def test_job_link_is_consistent_when_batch_matches(self) -> None:
+        receipt = {"batch_id": "b-1", "inventory_sha256": "i" * 64}
+        job = {"ok": True, "job": {"job_id": "j-1", "batch_id": "b-1"}}
+        link = knowledge._link_job_to_receipt(receipt, job)
+        self.assertTrue(link["linked"])
+        self.assertEqual(link["extraction_job_id"], "j-1")
+        self.assertEqual(link["job_batch_id"], "b-1")
+
+    def test_job_link_flags_a_different_batch(self) -> None:
+        receipt = {"batch_id": "b-1"}
+        job = {"ok": True, "job": {"job_id": "j-1", "batch_id": "b-2"}}
+        link = knowledge._link_job_to_receipt(receipt, job)
+        self.assertFalse(link["linked"])
+
+
 class UploadFlowTests(unittest.TestCase):
     def test_anonymous_lan_upload_omits_token_flags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -588,6 +644,43 @@ class UploadFlowTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--file") + 1], "assets/test-upload/01-requirement.md")
         self.assertEqual(calls["cwd"], str(root.resolve()))
 
+    def test_recursive_directory_upload_passes_recursive_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "history").mkdir()
+            (root / "history" / "old.md").write_text("h", encoding="utf-8")
+            args = upload_args(
+                "--root", tmp, "--recursive", "--exclude", "history/old.md",
+                "--skip-capability-check",
+            )
+            receipt = {"ok": True, "batch_id": "b-1", "file_count": 1}
+            calls = {}
+            identity_info = {
+                "node_id": "demo-node", "hostname": "demo-host",
+                "primary_ip": "10.11.63.4", "ip_addresses": [], "ip_source": "udp-route",
+            }
+
+            def fake_run(cmd, timeout=15.0, cwd=None, env=None):
+                calls["cmd"] = cmd
+                return 0, json.dumps(receipt), ""
+
+            from ark_node import session_guard as _sg
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge.identity, "resolve", return_value=identity_info), \
+                    mock.patch.object(knowledge.runtime, "client_freshness", return_value={"ok": True}), \
+                    mock.patch.object(_sg, "check", return_value={"stale": False}), \
+                    mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                    mock.patch.object(knowledge.util, "run_cmd", side_effect=fake_run), \
+                    mock.patch.object(knowledge, "_job_lookup", return_value={"ok": True, "status": "EXTRACTION_QUEUED"}):
+                result = knowledge.upload(args)
+
+        cmd = calls["cmd"]
+        self.assertTrue(result["ok"])
+        self.assertIn("--recursive", cmd)
+        self.assertIn("--exclude", cmd)
+        self.assertIn("history/old.md", cmd)
+        self.assertNotIn("--file", cmd)
+
     def test_file_outside_root_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as root_tmp, tempfile.TemporaryDirectory() as outside_tmp:
             root = Path(root_tmp)
@@ -662,6 +755,22 @@ class UploadFlowTests(unittest.TestCase):
             self.assertEqual(data["extraction_job_id"], "j-1")
             self.assertEqual(data["job_state"], "QUEUED")
             self.assertIn("job_wait_elapsed_ms", data)
+
+    def test_job_for_another_batch_marks_partial(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            args = sample_upload_args(tmp)
+            receipt = {"ok": True, "batch_id": "b-1", "group_id": "g-1"}
+            job = {"ok": True, "status": "QUEUED", "job": {"job_id": "j-1", "batch_id": "b-9"}}
+            with mock.patch.object(knowledge, "_find_uploader", return_value=Path("uploader.py")), \
+                    mock.patch.object(knowledge, "_runtime_receipt", return_value={"ok": True}), \
+                    mock.patch.object(knowledge, "capability", return_value={"storage": {}, "browser": None}), \
+                    mock.patch.object(knowledge.util, "run_cmd", return_value=(0, json.dumps(receipt), "")), \
+                    mock.patch.object(knowledge, "_wait_for_job", return_value=job):
+                result = knowledge.upload(args)
+        self.assertEqual(result["state"], "PARTIAL")
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["code"], "EXTRACTION_JOB_BATCH_MISMATCH")
+        self.assertFalse(result["receipt_job_link"]["linked"])
 
     def test_runtime_blocker_is_not_swallowed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
